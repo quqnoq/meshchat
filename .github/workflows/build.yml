@@ -1,5 +1,7 @@
 name: Build MeshChat
 on: [workflow_dispatch, push]
+permissions:
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -269,7 +271,10 @@ jobs:
           }
           EOF
       - run: gradle assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: meshchat-apk
-          path: app/build/outputs/apk/debug/*.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk MeshChat.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest MeshChat.apk --title "MeshChat" --notes "Debug APK"
