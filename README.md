@@ -26,7 +26,7 @@ Encrypted offline chat for Android. Send messages between phones over Bluetooth,
 
 1. Pair the two phones in Android Bluetooth settings.
 2. Open MeshChat on both phones.
-3. Wait for the contact to appear in the dropdown, pick it, type a message, and tap **KIRIM**.
+3. Wait for the contact to appear in the dropdown, pick it, type a message, and tap the send button.
 
 ## Build from source
 
