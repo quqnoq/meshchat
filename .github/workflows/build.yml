@@ -44,7 +44,7 @@ jobs:
               <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
               <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
               <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
-              <application android:label="MeshChat" android:theme="@android:style/Theme.DeviceDefault">
+              <application android:label="MeshChat" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
@@ -270,6 +270,13 @@ jobs:
               }
           }
           EOF
+      - name: Generate app icon
+        run: |
+          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            dir=app/src/main/res/mipmap-${d%%:*}
+            mkdir -p "$dir"
+            convert assets/icon-512.png -resize ${d##*:}x${d##*:} "$dir/ic_launcher.png"
+          done 
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
