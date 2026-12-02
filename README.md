@@ -1,4 +1,8 @@
-# MeshChat
+<p align="center">
+  <img src="assets/logo.svg" width="160" alt="MeshChat">
+</p>
+
+<h1 align="center">MeshChat</h1>
 
 Encrypted offline chat for Android. Send messages between phones over Bluetooth, no internet needed.
 
