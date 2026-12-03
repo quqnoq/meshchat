@@ -50,6 +50,8 @@ class DirectMsg(val text: String, val senderDer: ByteArray)
 object MeshCrypto {
     private const val GROUP_PBKDF2_ITER = 100_000
     private const val MSG_SIG_TAG = "meshchat-msg-v1"
+    private const val PUB_SIG_TAG = "meshchat-pub-v1"
+    private const val GRP_SIG_TAG = "meshchat-grp-v1"
 
     // Ukuran ML-KEM-768 (FIPS 203).
     const val KEM_PUB_LEN = 1184
@@ -77,6 +79,56 @@ object MeshCrypto {
 
     fun kemPubFromBytes(b: ByteArray): MLKEMPublicKeyParameters =
         MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, b)
+
+    // ---------- tanda tangan frame PUB dan GRP ----------
+
+    private fun pubSigInput(name: String, ecDer: ByteArray, kemPub: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        putBlock(out, PUB_SIG_TAG.toByteArray(Charsets.UTF_8))
+        putBlock(out, name.toByteArray(Charsets.UTF_8))
+        putBlock(out, ecDer)
+        putBlock(out, kemPub)
+        return out.toByteArray()
+    }
+
+    private fun grpSigInput(senderDer: ByteArray, room: String, body: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        putBlock(out, GRP_SIG_TAG.toByteArray(Charsets.UTF_8))
+        putBlock(out, senderDer)
+        putBlock(out, room.toByteArray(Charsets.UTF_8))
+        putBlock(out, body.toByteArray(Charsets.UTF_8))
+        return out.toByteArray()
+    }
+
+    private fun signData(priv: PrivateKey, data: ByteArray): ByteArray {
+        val s = Signature.getInstance("SHA256withECDSA")
+        s.initSign(priv)
+        s.update(data)
+        return s.sign()
+    }
+
+    private fun verifyData(pubDer: ByteArray, data: ByteArray, sig: ByteArray): Boolean =
+        try {
+            val pub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pubDer))
+            val v = Signature.getInstance("SHA256withECDSA")
+            v.initVerify(pub)
+            v.update(data)
+            v.verify(sig)
+        } catch (_: Exception) {
+            false
+        }
+
+    fun signPub(priv: PrivateKey, name: String, ecDer: ByteArray, kemPub: ByteArray): ByteArray =
+        signData(priv, pubSigInput(name, ecDer, kemPub))
+
+    fun verifyPub(name: String, ecDer: ByteArray, kemPub: ByteArray, sig: ByteArray): Boolean =
+        verifyData(ecDer, pubSigInput(name, ecDer, kemPub), sig)
+
+    fun signGroup(priv: PrivateKey, senderDer: ByteArray, room: String, body: String): ByteArray =
+        signData(priv, grpSigInput(senderDer, room, body))
+
+    fun verifyGroup(senderDer: ByteArray, room: String, body: String, sig: ByteArray): Boolean =
+        verifyData(senderDer, grpSigInput(senderDer, room, body), sig)
 
     // ---------- derivasi kunci hibrida ----------
 
@@ -308,6 +360,9 @@ class Core private constructor(private val appCtx: Context) {
 
     // Kunci publik ML-KEM tiap kontak (base64), dikunci dengan lock yang sama seperti contacts.
     private val kemKeys = LinkedHashMap<String, String>()
+
+    // Tanda tangan frame PUB tiap kontak (base64), supaya bisa diteruskan ke perangkat lain.
+    private val pubSigs = LinkedHashMap<String, String>()
     val verified = LinkedHashSet<String>()
     private val relayStore = LinkedHashMap<String, String>()
 
@@ -397,6 +452,14 @@ class Core private constructor(private val appCtx: Context) {
                     val k = entry.substring(0, idx)
                     val v = entry.substring(idx + 2)
                     if (k.isNotEmpty() && v.isNotEmpty()) kemKeys[k] = v
+                }
+            }
+            prefs.getStringSet("saved_sig", emptySet())?.forEach { entry ->
+                val idx = entry.indexOf("::")
+                if (idx > 0) {
+                    val k = entry.substring(0, idx)
+                    val v = entry.substring(idx + 2)
+                    if (k.isNotEmpty() && v.isNotEmpty()) pubSigs[k] = v
                 }
             }
         }
@@ -589,22 +652,35 @@ class Core private constructor(private val appCtx: Context) {
         ui?.onContacts()
     }
 
-    fun learnContact(key: String, rawName: String, kemKey: String) {
+    // Kontak hanya diterima kalau frame PUB-nya ditandatangani oleh kunci EC pemiliknya.
+    fun learnContact(key: String, rawName: String, kemKey: String, sigB64: String) {
         val cleanKey = key.trim()
         if (cleanKey.isEmpty() || cleanKey == b64(ident.pubDer)) return
-        if (ub(kemKey).size != MeshCrypto.KEM_PUB_LEN) return
-        val name = cleanName(rawName).ifEmpty { fpShort(cleanKey) }
+
+        // Nama harus sudah bersih persis seperti yang ditandatangani pengirim.
+        if (rawName.isEmpty() || rawName != cleanName(rawName)) return
+
+        val kemBytes = ub(kemKey)
+        if (kemBytes.size != MeshCrypto.KEM_PUB_LEN) return
+        val ecDer = ub(cleanKey)
+        val sig = ub(sigB64)
+        if (ecDer.isEmpty() || ecDer.size > 200) return
+        if (sig.isEmpty() || sig.size > 100) return
+        if (!MeshCrypto.verifyPub(rawName, ecDer, kemBytes, sig)) return
+
+        val name = rawName
         val changed = synchronized(contacts) {
             val prevName = contacts[cleanKey]
             val prevKem = kemKeys[cleanKey]
+            val prevSig = pubSigs[cleanKey]
             contacts[cleanKey] = name
             kemKeys[cleanKey] = kemKey
-            if (prevName != name || prevKem != kemKey) {
-                val serialized = contacts.map { "${it.key}::${it.value}" }.toSet()
-                val serializedKem = kemKeys.map { "${it.key}::${it.value}" }.toSet()
+            pubSigs[cleanKey] = sigB64
+            if (prevName != name || prevKem != kemKey || prevSig == null) {
                 prefs.edit()
-                    .putStringSet("saved_contacts", serialized)
-                    .putStringSet("saved_kem", serializedKem)
+                    .putStringSet("saved_contacts", contacts.map { "${it.key}::${it.value}" }.toSet())
+                    .putStringSet("saved_kem", kemKeys.map { "${it.key}::${it.value}" }.toSet())
+                    .putStringSet("saved_sig", pubSigs.map { "${it.key}::${it.value}" }.toSet())
                     .apply()
                 true
             } else {
@@ -634,7 +710,8 @@ class Core private constructor(private val appCtx: Context) {
                     } else {
                         "P:" + b64(payload)
                     }
-                    val frame = "GRP|${b64(ident.pubDer)}|$room|$body"
+                    val sig = MeshCrypto.signGroup(ident.priv, ident.pubDer, room, body)
+                    val frame = "GRP|${b64(ident.pubDer)}|$room|$body|${b64(sig)}"
                     putRelay(frame)
                     firstSeenGroup(frame)
                     val who = if (pass.isNotEmpty()) "$room 🔒" else room
@@ -678,6 +755,7 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    // GRP|kunciEC|room|body|tandatangan
     private fun handleGroupLine(line: String, p: List<String>) {
         val senderKey = p[1]
         val room = p[2]
@@ -686,6 +764,13 @@ class Core private constructor(private val appCtx: Context) {
         val myRoom = groupName
         val pass = groupPass
         if (room != myRoom) return
+
+        // Pengirim harus terbukti memegang kunci EC yang dia klaim.
+        val senderDer = ub(senderKey)
+        if (senderDer.isEmpty() || senderDer.size > 200) return
+        val gsig = ub(p[4])
+        if (gsig.isEmpty() || gsig.size > 100) return
+        if (!MeshCrypto.verifyGroup(senderDer, room, body, gsig)) return
 
         val msgText: String
         if (body.startsWith("E:")) {
@@ -723,11 +808,12 @@ class Core private constructor(private val appCtx: Context) {
         val p = line.split("|")
         when (p[0]) {
             "PUB" -> {
-                // PUB|nama|kunciEC|kunciML-KEM
-                if (p.size == 4) learnContact(p[2], p[1], p[3])
+                // PUB|nama|kunciEC|kunciML-KEM|tandatangan
+                if (p.size == 5) learnContact(p[2], p[1], p[3], p[4])
             }
             "GRP" -> {
-                if (p.size == 4 && groupMode) {
+                // GRP|kunciEC|room|body|tandatangan
+                if (p.size == 5 && groupMode) {
                     handleGroupLine(line, p)
                 }
             }
@@ -861,15 +947,19 @@ class Core private constructor(private val appCtx: Context) {
                         "Node"
                     }
                 ).ifEmpty { "Node" }
-                writer.write("PUB|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}\n")
+                val mySig = MeshCrypto.signPub(ident.priv, myName, ident.pubDer, ident.kemPub)
+                writer.write("PUB|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}|${b64(mySig)}\n")
 
+                // Teruskan kontak yang kita kenal, lengkap dengan tanda tangan aslinya.
                 val contactSnap = synchronized(contacts) {
-                    contacts.entries.map { Triple(it.key, it.value, kemKeys[it.key]) }
-                }
-                for ((k, v, kem) in contactSnap) {
-                    if (kem != null) {
-                        writer.write("PUB|$v|$k|$kem\n")
+                    contacts.entries.mapNotNull { e ->
+                        val kem = kemKeys[e.key]
+                        val sg = pubSigs[e.key]
+                        if (kem != null && sg != null) listOf(e.key, e.value, kem, sg) else null
                     }
+                }
+                for (c in contactSnap) {
+                    writer.write("PUB|${c[1]}|${c[0]}|${c[2]}|${c[3]}\n")
                 }
 
                 val relaySnap = synchronized(relayStore) { relayStore.values.toList() }
@@ -888,7 +978,7 @@ class Core private constructor(private val appCtx: Context) {
                             ).joinToString("|")
                             writer.write("$nextLine\n")
                         }
-                    } else if (parts.size == 4 && parts[0] == "GRP") {
+                    } else if (parts.size == 5 && parts[0] == "GRP") {
                         writer.write("$rawLine\n")
                     }
                 }
