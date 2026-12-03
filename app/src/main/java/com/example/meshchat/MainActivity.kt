@@ -53,6 +53,7 @@ class MainActivity : Activity(), UiHook {
     lateinit var headerBar: LinearLayout
     lateinit var avatarTv: TextView
     lateinit var logoIv: ImageView
+    lateinit var titleTv: TextView
     lateinit var subTv: TextView
     lateinit var menuTv: TextView
     lateinit var statusTv: TextView
@@ -468,6 +469,7 @@ class MainActivity : Activity(), UiHook {
         headerBar.setBackgroundColor(t.hd)
         targetBar.setBackgroundColor(t.hd)
         logoIv.setColorFilter(t.hdt)
+        titleTv.setTextColor(t.hdt)
         subTv.setTextColor(t.sub)
         menuTv.setTextColor(t.hdt)
         groupBadge.setTextColor(t.hdt)
@@ -783,10 +785,22 @@ class MainActivity : Activity(), UiHook {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(8), 0)
         }
-        // Logo jaring menggantikan tulisan "MeshChat"
+        // Logo jaring menggantikan tulisan "MeshChat".
+        // Dicari lewat nama saat aplikasi jalan, jadi build tidak gagal
+        // kalau file mesh_logo_96.png belum ada di res/drawable.
+        val logoRes = resources.getIdentifier("mesh_logo_96", "drawable", packageName)
         logoIv = ImageView(this).apply {
-            setImageResource(R.drawable.mesh_logo_96)
+            if (logoRes != 0) setImageResource(logoRes)
             scaleType = ImageView.ScaleType.FIT_START
+            visibility = if (logoRes != 0) View.VISIBLE else View.GONE
+        }
+        // Cadangan: tampil hanya kalau logo tidak ditemukan
+        titleTv = TextView(this).apply {
+            text = "MeshChat"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            visibility = if (logoRes != 0) View.GONE else View.VISIBLE
         }
         subTv = TextView(this).apply {
             textSize = 11f
@@ -797,6 +811,7 @@ class MainActivity : Activity(), UiHook {
             logoIv,
             LinearLayout.LayoutParams(dp(30), dp(30)).apply { bottomMargin = dp(2) }
         )
+        col.addView(titleTv)
         col.addView(subTv)
         headerBar.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
