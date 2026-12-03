@@ -280,6 +280,10 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var themeIdx: Int = 0
 
+    // Indeks warna aksen (ACCENTS). -1 = warna bawaan tema.
+    @Volatile
+    var accentIdx: Int = -1
+
     @Volatile
     var lang: Lang = Lang.ID
 
@@ -294,6 +298,7 @@ class Core private constructor(private val appCtx: Context) {
 
     init {
         themeIdx = prefs.getInt("theme_idx", 0).coerceIn(0, THEMES.size - 1)
+        accentIdx = prefs.getInt("accent_idx", -1)
         lang = runCatching { Lang.valueOf(prefs.getString("lang", Lang.ID.name) ?: Lang.ID.name) }
             .getOrDefault(Lang.ID)
         appLock = prefs.getBoolean("app_lock", false)
@@ -443,6 +448,11 @@ class Core private constructor(private val appCtx: Context) {
         val safe = idx.coerceIn(0, THEMES.size - 1)
         themeIdx = safe
         prefs.edit().putInt("theme_idx", safe).apply()
+    }
+
+    fun setAccent(idx: Int) {
+        accentIdx = idx
+        prefs.edit().putInt("accent_idx", idx).apply()
     }
 
     fun updateLang(newLang: Lang) {
