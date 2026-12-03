@@ -10,40 +10,50 @@ Encrypted offline chat for Android. Send messages between phones over Bluetooth,
 
 ## Features
 
-- Works offline over Bluetooth, no internet or server
-- End-to-end encryption: ECDH (secp256r1) + AES-256-GCM
-- Padded messages (max 4000 bytes)
-- Simple terminal-style interface
+- Works offline over Bluetooth RFCOMM, no internet or server
+- End-to-end encryption: ECDH (`secp256r1`) + AES-256-GCM with packet padding (up to 4000 bytes) and Android Keystore key wrapping
+- Direct contact chat with key fingerprint verification (`VERIFY` / `UNVERIFY`) and passphrase-protected group rooms
+- Background Bluetooth mesh service (`MeshService`) with relay store for multi-hop forwarding across paired devices
+- Multi-theme UI, multi-language support (EN, ID, RU, DE), optional device-credential app lock (`FLAG_SECURE`), and automatic clipboard wipe after 30 seconds
 
 ## Requirements
 
-- Android phone with Bluetooth
-- Both phones have the app installed and are paired
+- Android 6.0+ (`minSdk 23`, built against `compileSdk 34`) with Bluetooth
+- Both phones have the app installed and are paired in Android Bluetooth settings
 
 ## Download
 
-1. Open the [Releases](../../releases) page and download the latest `.apk`.
-2. If Android asks, allow "Install unknown apps" for your browser.
-3. Open the app and allow the Bluetooth permission.
+1. Open the [Releases](../../releases) page and download the latest `MeshChat.apk` (or grab `meshchat-apk` from **Actions** artifacts).
+2. If Android asks, allow "Install unknown apps" for your browser or file manager.
+3. Open the app and allow Bluetooth (and notification on Android 13+) permissions.
 
 ## How to use
 
 1. Pair the two phones in Android Bluetooth settings.
-2. Open MeshChat on both phones.
-3. Wait for the contact to appear in the dropdown, pick it, type a message, and tap the send button.
+2. Open MeshChat on both phones so keys are exchanged over Bluetooth.
+3. Select a contact from the dropdown (or switch to group mode via the `⋮` menu and set a room name + passphrase), type a message, and tap `↑`.
+4. Optionally open the `⋮` menu to verify a contact's fingerprint, change theme/language, copy the last message, or enable app lock.
 
 ## Build from source
 
-The APK is built automatically by GitHub Actions.
+The APK is built automatically by GitHub Actions (`.github/workflows/build.yml`) from:
+
+- `Contracts.kt` — constants, themes, translations, and helpers
+- `Core.kt` — cryptography, storage, contacts, group mode, and Bluetooth RFCOMM relay
+- `MeshService.kt` — foreground service keeping the Bluetooth mesh running
+- `MainActivity.kt` — chat UI, dialogs, permissions, and app lock
+
+To run a build manually:
 
 1. Open the **Actions** tab.
-2. Open the latest run of **Build MeshChat**.
-3. Download `meshchat-apk` under Artifacts and unzip it.
+2. Select **Build MeshChat** and click **Run workflow** (or open the latest completed run).
+3. Download `MeshChat.apk` from **Releases** or `meshchat-apk` under **Artifacts**.
 
 ## Limitations
 
-- Phones must be paired first.
-- Messages travel over Bluetooth range only. Multi-hop relay: not yet.
+- Phones must be paired first in Android Bluetooth settings.
+- Range and throughput depend on classic Bluetooth RFCOMM connection stability between nearby devices.
+- Relaying relies on store-and-forward with a bounded in-memory packet cache and TTL per message.
 
 ## License
 
