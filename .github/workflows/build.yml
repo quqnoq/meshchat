@@ -47,7 +47,7 @@ jobs:
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
-              <application android:label="MeshChat" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.DeviceDefault">
+              <application android:allowBackup="false" android:label="MeshChat" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
