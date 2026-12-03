@@ -1,25 +1,33 @@
 # Building
 
-## Via GitHub Actions
+## Via GitHub Actions (supported way)
 
-Every push builds a debug APK through `.github/workflows/build.yml` and
+Every push runs `.github/workflows/build.yml`, which generates the Gradle
+project, `AndroidManifest.xml` and launcher icons, builds a debug APK and
 publishes it as the **latest** release.
+
+| Setting | Value |
+|---|---|
+| Android Gradle Plugin | 8.5.2 |
+| Kotlin | 1.9.24 |
+| Gradle | 8.7 |
+| JDK | 17 |
+| minSdk / targetSdk | 23 / 34 |
+| Crypto library | BouncyCastle 1.80 |
 
 ## Locally
 
-Requirements: JDK 17, Android SDK.
-
-```bash
-./gradlew assembleDebug
-# APK: app/build/outputs/apk/debug/app-debug.apk
-```
-
-<!-- TODO: this only works once Gradle files (build.gradle.kts,
-     settings.gradle.kts, gradle wrapper) and AndroidManifest.xml are in
-     the repository. Update this page when they are added. -->
+The repository contains only the sources (`app/src/main/java`, `res`) and
+assets. Gradle files and the manifest are generated inside `build.yml`, so
+a plain checkout is not yet buildable in Android Studio.
+To build locally, copy the generated files from the workflow, or wait for
+them to be committed to the repository.
 
 ## Installing
 
-1. Download the APK from the latest release.
+1. Download `MeshChat.apk` from the latest release.
 2. Allow installation from unknown sources for your browser or file manager.
-3. Install it on each device that should join the mesh.
+3. Install on each device that should join the mesh.
+
+> Debug builds are signed with a temporary key. Updating over an older
+> install may require uninstalling it first.
