@@ -604,6 +604,12 @@ class MainActivity : Activity(), UiHook {
         return diff <= dp(NEAR_BOTTOM_DP)
     }
 
+    // Scroll ke bawah tanpa memindahkan fokus dari kotak ketik
+    // (fullScroll(FOCUS_DOWN) ikut memindahkan fokus ke view lain).
+    private fun scrollToBottom() {
+        scroll.post { scroll.scrollTo(0, chatBox.bottom) }
+    }
+
     fun formatStamp(ts: Long): String {
         return try {
             timeFmt.format(java.util.Date(ts))
@@ -697,7 +703,7 @@ class MainActivity : Activity(), UiHook {
             chatBox.removeViewAt(0)
         }
         if (stickBottom) {
-            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            scrollToBottom()
         }
     }
 
@@ -720,7 +726,7 @@ class MainActivity : Activity(), UiHook {
             if (item.kind == 0) continue
             chatBox.addView(bubbleView(item))
         }
-        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        scrollToBottom()
     }
 
     // ---------- layout ----------
@@ -1187,6 +1193,7 @@ class MainActivity : Activity(), UiHook {
                 setSendingState(false)
                 if (!isFinishing && !isDestroyed) {
                     msg.text.clear()
+                    msg.requestFocus()
                 }
             }
         }
