@@ -44,6 +44,9 @@ jobs:
               <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
               <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
               <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
               <application android:label="MeshChat" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -51,224 +54,12 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
                   </activity>
+                  <service
+                      android:name=".MeshService"
+                      android:exported="false"
+                      android:foregroundServiceType="connectedDevice"/>
               </application>
           </manifest>
-          EOF
-          cat > app/src/main/java/com/example/meshchat/MainActivity.kt <<'EOF'
-          package com.example.meshchat
-
-          import android.Manifest
-          import android.annotation.SuppressLint
-          import android.app.Activity
-          import android.bluetooth.BluetoothAdapter
-          import android.bluetooth.BluetoothSocket
-          import android.content.ClipData
-          import android.content.ClipboardManager
-          import android.content.Context
-          import android.content.pm.PackageManager
-          import android.graphics.Typeface
-          import android.os.Build
-          import android.os.Bundle
-          import android.text.SpannableString
-          import android.text.style.ForegroundColorSpan
-          import android.util.Base64
-          import android.view.View
-          import android.view.ViewGroup
-          import android.widget.*
-          import java.security.*
-          import java.security.spec.*
-          import java.util.UUID
-          import javax.crypto.Cipher
-          import javax.crypto.KeyAgreement
-          import javax.crypto.spec.GCMParameterSpec
-          import javax.crypto.spec.SecretKeySpec
-
-          val APP_UUID: UUID = UUID.fromString("7d1c4a5e-8b2f-4e61-9a3d-5c0f2b6e1a90")
-          val BG = 0xFF0B0F0C.toInt()
-          val GREEN = 0xFF5FE08A.toInt()
-          val DIM = 0xFF8FB89C.toInt()
-          val YEL = 0xFFFFD866.toInt()
-          const val MAX_BYTES = 4000
-          fun b64(b: ByteArray): String = Base64.encodeToString(b, Base64.NO_WRAP)
-          fun ub(s: String): ByteArray = Base64.decode(s, Base64.NO_WRAP)
-
-          // Paket: id|ttl|kunciSementara|iv|isiTerenkripsi
-          object Crypto {
-              fun newKeys(): KeyPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
-              fun aes(priv: PrivateKey, pubDer: ByteArray): SecretKeySpec {
-                  val pub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pubDer))
-                  val ka = KeyAgreement.getInstance("ECDH"); ka.init(priv); ka.doPhase(pub, true)
-                  return SecretKeySpec(MessageDigest.getInstance("SHA-256").digest(ka.generateSecret()), "AES")
-              }
-              fun wrap(text: String, recipDer: ByteArray): String {
-                  val e = newKeys(); val rnd = SecureRandom()
-                  val iv = ByteArray(12).also { rnd.nextBytes(it) }; val id = ByteArray(4).also { rnd.nextBytes(it) }
-                  val body = text.toByteArray()
-                  val size = listOf(128, 512, 2048, 4096).first { it >= body.size + 2 }
-                  val pad = ByteArray(size)
-                  pad[0] = (body.size shr 8).toByte(); pad[1] = body.size.toByte(); body.copyInto(pad, 2)
-                  val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, aes(e.private, recipDer), GCMParameterSpec(128, iv))
-                  return listOf(b64(id), "6", b64(e.public.encoded), b64(iv), b64(c.doFinal(pad))).joinToString("|")
-              }
-              fun open(line: String, priv: PrivateKey): String? = try {
-                  val p = line.split("|")
-                  val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, aes(priv, ub(p[2])), GCMParameterSpec(128, ub(p[3])))
-                  val pt = c.doFinal(ub(p[4]))
-                  val n = ((pt[0].toInt() and 0xFF) shl 8) or (pt[1].toInt() and 0xFF)
-                  String(pt, 2, n)
-              } catch (e: Exception) { null }
-          }
-
-          @SuppressLint("MissingPermission")
-          class MainActivity : Activity() {
-              lateinit var priv: PrivateKey
-              lateinit var pubDer: ByteArray
-              val store = LinkedHashMap<String, String>()
-              val contacts = LinkedHashMap<String, String>()
-              lateinit var spin: Spinner
-              lateinit var logv: TextView
-              lateinit var scroll: ScrollView
-              lateinit var msg: EditText
-              var lastMsg = ""
-              var started = false
-              val bt: BluetoothAdapter? by lazy { BluetoothAdapter.getDefaultAdapter() }
-
-              override fun onCreate(s: Bundle?) {
-                  super.onCreate(s)
-                  val sp = getSharedPreferences("id", MODE_PRIVATE)
-                  if (!sp.contains("priv")) {
-                      val k = Crypto.newKeys()
-                      sp.edit().putString("priv", b64(k.private.encoded)).putString("pub", b64(k.public.encoded)).apply()
-                  }
-                  priv = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(ub(sp.getString("priv", "")!!)))
-                  pubDer = ub(sp.getString("pub", "")!!)
-                  ui()
-                  if (bt == null) { say("[!] perangkat tidak punya Bluetooth", YEL); return }
-                  if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED)
-                      requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1) else startMesh()
-              }
-
-              override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) {
-                  if (g.isNotEmpty() && g[0] == PackageManager.PERMISSION_GRANTED) startMesh() else say("[!] izin Bluetooth diperlukan", YEL)
-              }
-
-              fun say(t: String, c: Int = GREEN) = runOnUiThread {
-                  val sp = SpannableString(t + "\n"); sp.setSpan(ForegroundColorSpan(c), 0, sp.length, 0)
-                  logv.append(sp); scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
-              }
-
-              fun btn(label: String, onClick: () -> Unit) = Button(this).apply {
-                  text = label; setTextColor(GREEN); typeface = Typeface.MONOSPACE; setBackgroundColor(0xFF16241B.toInt())
-                  setOnClickListener { onClick() }
-              }
-
-              fun ui() {
-                  val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 80, 32, 32); setBackgroundColor(BG) }
-                  root.addView(TextView(this).apply { text = "meshchat v1.1 | ECDH + AES-256-GCM | maks $MAX_BYTES byte"; setTextColor(DIM); typeface = Typeface.MONOSPACE; textSize = 12f })
-                  spin = Spinner(this); root.addView(spin)
-                  logv = TextView(this).apply { setTextColor(GREEN); typeface = Typeface.MONOSPACE; textSize = 13f; setTextIsSelectable(true) }
-                  scroll = ScrollView(this).apply { addView(logv) }
-                  root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-                  msg = EditText(this).apply { hint = "ketik atau tempel pesan"; setHintTextColor(DIM); setTextColor(GREEN); typeface = Typeface.MONOSPACE; maxLines = 4 }
-                  root.addView(msg)
-                  val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                  row.addView(btn("[ KIRIM ]") { send() })
-                  row.addView(btn("[ SALIN MASUK ]") { copyLast() })
-                  root.addView(row)
-                  setContentView(root)
-              }
-
-              fun copyLast() {
-                  if (lastMsg.isEmpty()) return say("[!] belum ada pesan masuk", YEL)
-                  (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("meshchat", lastMsg))
-                  say("[ok] pesan terakhir disalin", DIM)
-              }
-
-              fun refresh() = runOnUiThread {
-                  val p = spin.selectedItemPosition
-                  val names = synchronized(contacts) { contacts.values.toList() }
-                  spin.adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, names) {
-                      override fun getView(i: Int, v: View?, g: ViewGroup): View =
-                          (super.getView(i, v, g) as TextView).apply { setTextColor(GREEN); typeface = Typeface.MONOSPACE }
-                      override fun getDropDownView(i: Int, v: View?, g: ViewGroup): View =
-                          (super.getDropDownView(i, v, g) as TextView).apply { setTextColor(GREEN); setBackgroundColor(BG); typeface = Typeface.MONOSPACE }
-                  }
-                  if (p in names.indices) spin.setSelection(p)
-              }
-
-              fun learn(key: String, name: String) {
-                  if (key == b64(pubDer)) return
-                  val clean = name.replace("|", " ")
-                  val isNew = synchronized(contacts) { contacts.put(key, clean) == null }
-                  if (isNew) { refresh(); say("[+] kontak: $clean", GREEN) }
-              }
-
-              fun send() {
-                  val i = spin.selectedItemPosition; val t = msg.text.toString().trim()
-                  val keys = synchronized(contacts) { contacts.keys.toList() }
-                  if (i < 0 || i >= keys.size || t.isEmpty()) return say("[!] pilih penerima dan tulis pesan", YEL)
-                  if (t.toByteArray().size > MAX_BYTES) return say("[!] pesan terlalu panjang (maks $MAX_BYTES byte)", YEL)
-                  val line = Crypto.wrap(t, ub(keys[i]))
-                  synchronized(store) { store[line.split("|")[0]] = line }
-                  msg.setText("")
-                  say("[>] dititipkan ke jaringan (${t.toByteArray().size} byte)", GREEN)
-              }
-
-              fun onLine(l: String) {
-                  val p = l.split("|")
-                  if (p[0] == "PUB" && p.size == 3) { learn(p[2], p[1]); return }
-                  if (p.size != 5) return
-                  val known = synchronized(store) { if (store.containsKey(p[0])) true else { store[p[0]] = l; false } }
-                  if (known) return
-                  val m = Crypto.open(l, priv)
-                  if (m != null) {
-                      synchronized(store) { store[p[0]] = listOf(p[0], "0", p[2], p[3], p[4]).joinToString("|") }
-                      lastMsg = m
-                      say("[<] pesan masuk (terverifikasi):", YEL)
-                      say(m, YEL)
-                  }
-              }
-
-              fun exchange(s: BluetoothSocket, client: Boolean) {
-                  s.use {
-                      val w = it.outputStream.bufferedWriter(); val r = it.inputStream.bufferedReader()
-                      val push = {
-                          w.write("PUB|${bt?.name ?: "Saya"}|${b64(pubDer)}\n")
-                          synchronized(contacts) { contacts.entries.toList() }.forEach { e -> w.write("PUB|${e.value}|${e.key}\n") }
-                          synchronized(store) { store.values.toList() }.forEach { l ->
-                              val p = l.split("|"); val ttl = p[1].toInt()
-                              if (ttl > 0) w.write(listOf(p[0], (ttl - 1).toString(), p[2], p[3], p[4]).joinToString("|") + "\n")
-                          }
-                          w.write("END\n"); w.flush()
-                      }
-                      val pull = { while (true) { val l = r.readLine() ?: break; if (l == "END") break; onLine(l) } }
-                      if (client) { push(); pull() } else { pull(); push() }
-                  }
-              }
-
-              fun startMesh() {
-                  if (started) return
-                  started = true
-                  val a = bt ?: return
-                  say("$ meshchat --start", GREEN)
-                  if (!a.isEnabled) say("[!] nyalakan Bluetooth lalu buka ulang aplikasi", YEL)
-                  say("[..] mencari perangkat terpasang", DIM)
-                  Thread {
-                      try {
-                          val ss = a.listenUsingInsecureRfcommWithServiceRecord("mesh", APP_UUID)
-                          while (true) { try { exchange(ss.accept(), false) } catch (e: Exception) { } }
-                      } catch (e: Exception) { say("[!] server gagal: ${e.message}", YEL) }
-                  }.start()
-                  Thread {
-                      while (true) {
-                          for (d in a.bondedDevices.toList()) {
-                              try { a.cancelDiscovery(); val s = d.createInsecureRfcommSocketToServiceRecord(APP_UUID); s.connect(); exchange(s, true) } catch (e: Exception) { }
-                          }
-                          Thread.sleep(8000)
-                      }
-                  }.start()
-              }
-          }
           EOF
       - name: Generate app icon
         run: |
@@ -277,12 +68,12 @@ jobs:
             dir=app/src/main/res/mipmap-${d%%:*}
             mkdir -p "$dir"
             convert assets/icon-512.png -resize ${d##*:}x${d##*:} "$dir/ic_launcher.png"
-          done 
+          done
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: meshchat-apk
-          path: app/build/outputs/apk/debug/*.apk 
+          path: app/build/outputs/apk/debug/*.apk
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
