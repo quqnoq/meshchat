@@ -726,7 +726,7 @@ class MainActivity : Activity(), UiHook {
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> {
-                        core.setGroupMode(!core.groupMode)
+                        core.updateGroupMode(!core.groupMode)
                         applyTexts()
                         switchModeView()
                     }
@@ -768,7 +768,7 @@ class MainActivity : Activity(), UiHook {
         activeDialog = AlertDialog.Builder(this)
             .setTitle(I18n.menuLanguage(core.lang))
             .setItems(names) { _, i ->
-                core.setLang(Lang.entries.getOrElse(i) { Lang.EN })
+                core.updateLang(Lang.entries.getOrElse(i) { Lang.EN })
                 applyTexts()
             }
             .show()
@@ -780,7 +780,7 @@ class MainActivity : Activity(), UiHook {
             core.say(I18n.lockNoScreenLock(core.lang), YEL)
             return
         }
-        core.setAppLock(next)
+        core.updateAppLock(next)
         applyTexts()
         if (next) {
             engageLockUi()
