@@ -1,0 +1,590 @@
+package com.example.meshchat
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothSocket
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.LinkedHashMap
+import java.util.LinkedHashSet
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+data class IdentityBundle(
+    val priv: PrivateKey,
+    val pubDer: ByteArray,
+    val bundle: ByteArray
+)
+
+object MeshCrypto {
+    fun newKeys(): KeyPair =
+        KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+
+    fun deriveAes(priv: PrivateKey, recipDer: ByteArray): SecretKeySpec {
+        val pub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(recipDer))
+        val ka = KeyAgreement.getInstance("ECDH")
+        ka.init(priv)
+        ka.doPhase(pub, true)
+        val digest = MessageDigest.getInstance("SHA-256").digest(ka.generateSecret())
+        return SecretKeySpec(digest, "AES")
+    }
+
+    fun wrap(text: String, recipDer: ByteArray, ttl: Int = 6): String {
+        val eph = newKeys()
+        val rnd = SecureRandom()
+        val iv = ByteArray(12).also { rnd.nextBytes(it) }
+        val id = ByteArray(4).also { rnd.nextBytes(it) }
+        val body = text.toByteArray(Charsets.UTF_8)
+        val padSizes = listOf(128, 512, 2048, 4096)
+        val size = padSizes.firstOrNull { it >= body.size + 2 } ?: MAX_BYTES
+        val pad = ByteArray(size)
+        pad[0] = ((body.size shr 8) and 0xFF).toByte()
+        pad[1] = (body.size and 0xFF).toByte()
+        body.copyInto(pad, 2, 0, minOf(body.size, size - 2))
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, deriveAes(eph.private, recipDer), GCMParameterSpec(128, iv))
+        val ct = cipher.doFinal(pad)
+        return listOf(
+            b64(id),
+            ttl.coerceIn(1, 16).toString(),
+            b64(eph.public.encoded),
+            b64(iv),
+            b64(ct)
+        ).joinToString("|")
+    }
+
+    fun open(line: String, priv: PrivateKey): String? = try {
+        val p = line.split("|")
+        if (p.size != 5) null
+        val ephPub = ub(p[2])
+        val iv = ub(p[3])
+        val ct = ub(p[4])
+        if (ephPub.isEmpty() || iv.size != 12 || ct.isEmpty()) null
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, deriveAes(priv, ephPub), GCMParameterSpec(128, iv))
+        val pt = cipher.doFinal(ct)
+        if (pt.size < 2) null
+        val n = ((pt[0].toInt() and 0xFF) shl 8) or (pt[1].toInt() and 0xFF)
+        if (n < 0 || n + 2 > pt.size) null
+        String(pt, 2, n, Charsets.UTF_8)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+class Core private constructor(private val appCtx: Context) {
+    private val prefs: SharedPreferences = appCtx.getSharedPreferences("meshchat_prefs", Context.MODE_PRIVATE)
+    private val lockObj = Any()
+
+    @Volatile
+    var ui: UiHook? = null
+
+    @Volatile
+    var uiVisible: Boolean = false
+
+    val bt: BluetoothAdapter? by lazy {
+        @Suppress("DEPRECATION")
+        BluetoothAdapter.getDefaultAdapter()
+    }
+
+    val ident: IdentityBundle by lazy { loadOrCreateIdentity() }
+
+    val items = ArrayList<ChatItem>()
+    val contacts = LinkedHashMap<String, String>()
+    val verified = LinkedHashSet<String>()
+    private val relayStore = LinkedHashMap<String, String>()
+
+    @Volatile
+    var lastMsg: String = ""
+
+    @Volatile
+    var groupMode: Boolean = false
+
+    @Volatile
+    var groupName: String = "mesh-room"
+
+    @Volatile
+    var groupPass: String = ""
+
+    @Volatile
+    var themeIdx: Int = 0
+
+    @Volatile
+    var lang: Lang = Lang.ID
+
+    @Volatile
+    var appLock: Boolean = false
+
+    @Volatile
+    private var meshRunning: Boolean = false
+
+    @Volatile
+    private var stopRequested: Boolean = false
+
+    init {
+        themeIdx = prefs.getInt("theme_idx", 0).coerceIn(0, THEMES.size - 1)
+        lang = runCatching { Lang.valueOf(prefs.getString("lang", Lang.ID.name) ?: Lang.ID.name) }
+            .getOrDefault(Lang.ID)
+        appLock = prefs.getBoolean("app_lock", false)
+        groupMode = prefs.getBoolean("group_mode", false)
+        groupName = cleanName(prefs.getString("group_name", "mesh-room") ?: "mesh-room").ifEmpty { "mesh-room" }
+        synchronized(verified) {
+            prefs.getStringSet("verified_keys", emptySet())?.let { verified.addAll(it) }
+        }
+        synchronized(contacts) {
+            prefs.getStringSet("saved_contacts", emptySet())?.forEach { entry ->
+                val idx = entry.indexOf("::")
+                if (idx > 0) {
+                    val k = entry.substring(0, idx)
+                    val v = entry.substring(idx + 2)
+                    if (k.isNotEmpty() && v.isNotEmpty()) contacts[k] = v
+                }
+            }
+        }
+    }
+
+    private fun getOrCreateWrapperKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val alias = "meshchat_id_wrap_v1"
+        val existing = ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry
+        if (existing != null) return existing.secretKey
+
+        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        kg.init(spec)
+        return kg.generateKey()
+    }
+
+    private fun sealPrivKey(rawPriv: ByteArray): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateWrapperKey())
+        val ct = cipher.doFinal(rawPriv)
+        return "${b64(cipher.iv)}:${b64(ct)}"
+    }
+
+    private fun unsealPrivKey(sealed: String): ByteArray? = try {
+        val parts = sealed.split(":")
+        if (parts.size != 2) null
+        val iv = ub(parts[0])
+        val ct = ub(parts[1])
+        if (iv.size != 12 || ct.isEmpty()) null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateWrapperKey(), GCMParameterSpec(128, iv))
+        cipher.doFinal(ct)
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun loadOrCreateIdentity(): IdentityBundle {
+        val sealedPriv = prefs.getString("sealed_priv", null)
+        val pubStr = prefs.getString("pub_der", null)
+        var privBytes: ByteArray? = null
+        var pubBytes: ByteArray? = null
+
+        if (!sealedPriv.isNullOrEmpty() && !pubStr.isNullOrEmpty()) {
+            privBytes = unsealPrivKey(sealedPriv)
+            pubBytes = ub(pubStr)
+        }
+
+        if (privBytes == null || pubBytes == null || pubBytes.isEmpty()) {
+            val kp = MeshCrypto.newKeys()
+            privBytes = kp.private.encoded
+            pubBytes = kp.public.encoded
+            prefs.edit()
+                .putString("sealed_priv", sealPrivKey(privBytes))
+                .putString("pub_der", b64(pubBytes))
+                .apply()
+        }
+
+        val privKey = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(privBytes))
+        val digest = MessageDigest.getInstance("SHA-256").digest(pubBytes)
+        return IdentityBundle(priv = privKey, pubDer = pubBytes, bundle = digest)
+    }
+
+    fun say(text: String, tag: Int = GREEN) {
+        val item = ChatItem(kind = 0, who = "", text = text, tag = tag)
+        pushItem(item)
+    }
+
+    fun pushItem(item: ChatItem) {
+        synchronized(items) {
+            items.add(item)
+            while (items.size > 400) {
+                items.removeAt(0)
+            }
+        }
+        ui?.onItem(item)
+    }
+
+    fun clearUnread() {
+        // Hook siap dipakai jika notifikasi/badge unread ditambahkan nanti.
+    }
+
+    fun cleanName(raw: String): String =
+        raw.replace("|", " ")
+            .replace("\n", " ")
+            .replace("\r", " ")
+            .trim()
+            .take(32)
+
+    fun label(key: String): String {
+        val nm = synchronized(contacts) { contacts[key] } ?: fpShort(key)
+        val mark = if (synchronized(verified) { key in verified }) " ✓" else ""
+        return "$nm$mark"
+    }
+
+    fun setGroupMode(enabled: Boolean) {
+        groupMode = enabled
+        prefs.edit().putBoolean("group_mode", enabled).apply()
+    }
+
+    fun setGroup(name: String, pass: String): Boolean {
+        val clean = cleanName(name).ifEmpty { "mesh-room" }
+        if (pass.isNotEmpty() && pass.length < MIN_GROUP_PASS) {
+            say("[!] Passphrase minimal $MIN_GROUP_PASS karakter", YEL)
+            return false
+        }
+        groupName = clean
+        groupPass = pass
+        prefs.edit().putString("group_name", clean).apply()
+        say("[ok] Grup: $clean", GREEN)
+        return true
+    }
+
+    fun setTheme(idx: Int) {
+        val safe = idx.coerceIn(0, THEMES.size - 1)
+        themeIdx = safe
+        prefs.edit().putInt("theme_idx", safe).apply()
+    }
+
+    fun setLang(newLang: Lang) {
+        lang = newLang
+        prefs.edit().putString("lang", newLang.name).apply()
+    }
+
+    fun setAppLock(enabled: Boolean) {
+        appLock = enabled
+        prefs.edit().putBoolean("app_lock", enabled).apply()
+    }
+
+    fun setVerified(key: String, isVerified: Boolean) {
+        synchronized(verified) {
+            if (isVerified) verified.add(key) else verified.remove(key)
+            prefs.edit().putStringSet("verified_keys", HashSet(verified)).apply()
+        }
+        ui?.onContacts()
+    }
+
+    fun learnContact(key: String, rawName: String) {
+        val cleanKey = key.trim()
+        if (cleanKey.isEmpty() || cleanKey == b64(ident.pubDer)) return
+        val name = cleanName(rawName).ifEmpty { fpShort(cleanKey) }
+        val changed = synchronized(contacts) {
+            val prev = contacts[cleanKey]
+            contacts[cleanKey] = name
+            if (prev != name) {
+                val serialized = contacts.map { "${it.key}::${it.value}" }.toSet()
+                prefs.edit().putStringSet("saved_contacts", serialized).apply()
+                true
+            } else {
+                false
+            }
+        }
+        if (changed) {
+            ui?.onContacts()
+            say("[+] Kontak: $name", GREEN)
+        }
+    }
+
+    fun send(text: String, targetKey: String?, onDone: () -> Unit) {
+        Thread {
+            try {
+                val payload = text.toByteArray(Charsets.UTF_8)
+                if (payload.size > MAX_BYTES) {
+                    say("[!] Pesan melebihi batas $MAX_BYTES byte", YEL)
+                    return@Thread
+                }
+
+                if (groupMode) {
+                    val roomTag = if (groupPass.isNotEmpty()) {
+                        val h = MessageDigest.getInstance("SHA-256")
+                            .digest("$groupName:$groupPass".toByteArray(Charsets.UTF_8))
+                        "$groupName#${fpShort(b64(h))}"
+                    } else {
+                        groupName
+                    }
+                    val frame = "GRP|${b64(ident.pubDer)}|$roomTag|${b64(payload)}"
+                    putRelay(frame)
+                    pushItem(ChatItem(kind = 2, who = roomTag, text = text, tag = GREEN))
+                    return@Thread
+                }
+
+                val recip = targetKey ?: return@Thread
+                val recipDer = ub(recip)
+                if (recipDer.isEmpty()) {
+                    say("[!] Kunci tujuan tidak valid", YEL)
+                    return@Thread
+                }
+
+                val wrapped = MeshCrypto.wrap(text, recipDer, ttl = 6)
+                val pktId = wrapped.substringBefore("|")
+                putRelay(wrapped, pktId)
+                pushItem(ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN))
+            } catch (e: Exception) {
+                say("[!] Gagal mengirim: ${e.message}", YEL)
+            } finally {
+                onDone()
+            }
+        }.start()
+    }
+
+    private fun putRelay(line: String, customId: String? = null) {
+        val id = customId ?: fpShort(b64(MessageDigest.getInstance("SHA-256").digest(line.toByteArray(Charsets.UTF_8))))
+        synchronized(relayStore) {
+            relayStore[id] = line
+            while (relayStore.size > 256) {
+                val firstKey = relayStore.keys.firstOrNull() ?: break
+                relayStore.remove(firstKey)
+            }
+        }
+    }
+
+    fun onWireLine(raw: String) {
+        val line = raw.trim()
+        if (line.isEmpty() || line.length > MAX_BYTES * 2) return
+        val p = line.split("|")
+        when (p[0]) {
+            "PUB" -> {
+                if (p.size == 3) learnContact(p[2], p[1])
+            }
+            "GRP" -> {
+                if (p.size == 4 && groupMode) {
+                    val senderKey = p[1]
+                    val room = p[2]
+                    val bodyBytes = ub(p[3])
+                    if (bodyBytes.isNotEmpty() && bodyBytes.size <= MAX_BYTES) {
+                        val msgText = String(bodyBytes, Charsets.UTF_8)
+                        lastMsg = msgText
+                        val isVer = synchronized(verified) { senderKey in verified }
+                        val whoLabel = "${cleanName(p[2]).ifEmpty { room }} • ${fpShort(senderKey)}"
+                        pushItem(
+                            ChatItem(
+                                kind = 1,
+                                who = whoLabel,
+                                text = msgText,
+                                tag = if (isVer) GREEN else YEL
+                            )
+                        )
+                    }
+                }
+            }
+            else -> {
+                if (p.size != 5) return
+                val pktId = p[0]
+                val ttl = p[1].toIntOrNull() ?: return
+                if (ttl < 0 || ttl > 16) return
+
+                val isNew = synchronized(relayStore) {
+                    if (relayStore.containsKey(pktId)) {
+                        false
+                    } else {
+                        relayStore[pktId] = line
+                        while (relayStore.size > 256) {
+                            val firstKey = relayStore.keys.firstOrNull() ?: break
+                            relayStore.remove(firstKey)
+                        }
+                        true
+                    }
+                }
+                if (!isNew) return
+
+                val plain = MeshCrypto.open(line, ident.priv)
+                if (plain != null) {
+                    synchronized(relayStore) {
+                        relayStore[pktId] = listOf(pktId, "0", p[2], p[3], p[4]).joinToString("|")
+                    }
+                    lastMsg = plain
+                    val senderHint = fpShort(p[2])
+                    pushItem(
+                        ChatItem(
+                            kind = 1,
+                            who = senderHint,
+                            text = plain,
+                            tag = GREEN
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startMesh() {
+        synchronized(lockObj) {
+            if (meshRunning) return
+            meshRunning = true
+            stopRequested = false
+        }
+        val adapter = bt ?: run {
+            synchronized(lockObj) { meshRunning = false }
+            return
+        }
+        if (!adapter.isEnabled) {
+            say("[!] Bluetooth nonaktif", YEL)
+            synchronized(lockObj) { meshRunning = false }
+            return
+        }
+
+        say("[..] Mesh RFCOMM aktif", DIM)
+
+        Thread {
+            try {
+                val server = adapter.listenUsingInsecureRfcommWithServiceRecord("meshchat", APP_UUID)
+                while (!stopRequested) {
+                    try {
+                        val sock = server.accept()
+                        exchange(sock, isClient = false)
+                    } catch (_: Exception) {
+                        if (stopRequested) break
+                    }
+                }
+                try { server.close() } catch (_: Exception) {}
+            } catch (e: Exception) {
+                say("[!] Server socket: ${e.message}", YEL)
+            } finally {
+                synchronized(lockObj) { meshRunning = false }
+            }
+        }.start()
+
+        Thread {
+            while (!stopRequested) {
+                val bonded = try {
+                    adapter.bondedDevices?.toList().orEmpty()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                for (dev in bonded) {
+                    if (stopRequested) break
+                    try {
+                        adapter.cancelDiscovery()
+                        val sock: BluetoothSocket = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
+                        sock.connect()
+                        exchange(sock, isClient = true)
+                    } catch (_: Exception) {
+                    }
+                }
+                try {
+                    Thread.sleep(8000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }.start()
+    }
+
+    fun stopMesh() {
+        stopRequested = true
+        synchronized(lockObj) {
+            meshRunning = false
+        }
+    }
+
+    private fun exchange(socket: BluetoothSocket, isClient: Boolean) {
+        socket.use { sock ->
+            val writer = sock.outputStream.bufferedWriter(Charsets.UTF_8)
+            val reader = sock.inputStream.bufferedReader(Charsets.UTF_8)
+
+            fun pushFrames() {
+                val myName = cleanName(
+                    try {
+                        @Suppress("DEPRECATION")
+                        bt?.name ?: "Node"
+                    } catch (_: Exception) {
+                        "Node"
+                    }
+                ).ifEmpty { "Node" }
+                writer.write("PUB|$myName|${b64(ident.pubDer)}\n")
+
+                val contactSnap = synchronized(contacts) { contacts.entries.toList() }
+                for (entry in contactSnap) {
+                    writer.write("PUB|${entry.value}|${entry.key}\n")
+                }
+
+                val relaySnap = synchronized(relayStore) { relayStore.values.toList() }
+                for (rawLine in relaySnap) {
+                    val parts = rawLine.split("|")
+                    if (parts.size == 5) {
+                        val ttl = parts[1].toIntOrNull() ?: 0
+                        if (ttl > 0) {
+                            val nextLine = listOf(
+                                parts[0],
+                                (ttl - 1).toString(),
+                                parts[2],
+                                parts[3],
+                                parts[4]
+                            ).joinToString("|")
+                            writer.write("$nextLine\n")
+                        }
+                    } else if (parts.size == 4 && parts[0] == "GRP") {
+                        writer.write("$rawLine\n")
+                    }
+                }
+                writer.write("END\n")
+                writer.flush()
+            }
+
+            fun pullFrames() {
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line == "END") break
+                    onWireLine(line)
+                }
+            }
+
+            if (isClient) {
+                pushFrames()
+                pullFrames()
+            } else {
+                pullFrames()
+                pushFrames()
+            }
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var instance: Core? = null
+
+        fun get(context: Context): Core =
+            instance ?: synchronized(this) {
+                instance ?: Core(context.applicationContext).also { instance = it }
+            }
+    }
+}
