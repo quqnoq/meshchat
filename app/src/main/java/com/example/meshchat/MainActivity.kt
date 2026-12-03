@@ -352,10 +352,13 @@ class MainActivity : Activity(), UiHook {
         }
     }
 
+    // Android 12+ butuh BLUETOOTH_CONNECT dan BLUETOOTH_SCAN
+    // (cancelDiscovery() memerlukan BLUETOOTH_SCAN).
     fun missingPerms(): List<String> {
         val l = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 31) {
             l.add(Manifest.permission.BLUETOOTH_CONNECT)
+            l.add(Manifest.permission.BLUETOOTH_SCAN)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             l.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -392,7 +395,8 @@ class MainActivity : Activity(), UiHook {
         super.onRequestPermissionsResult(r, p, g)
         if (r != REQ_PERMS) return
         val btOk = Build.VERSION.SDK_INT < 31 ||
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
+                checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED)
         if (btOk) {
             startMeshService()
         } else {
@@ -664,13 +668,21 @@ class MainActivity : Activity(), UiHook {
             })
         }
 
-        box.addView(TextView(this).apply {
+        // Lebar teks dihitung manual + kelonggaran, supaya huruf terakhir
+        // tidak turun baris dan terpotong.
+        val msgTv = TextView(this).apply {
             text = item.text
             textSize = 15f
             setTextColor(if (out) t.outT else t.inT)
-            maxWidth = maxW
-            setTextIsSelectable(true)
-        })
+        }
+        val wantW = Math.ceil(msgTv.paint.measureText(item.text).toDouble()).toInt() + dp(4)
+        box.addView(
+            msgTv,
+            LinearLayout.LayoutParams(
+                minOf(wantW, maxW),
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
         col.addView(box)
 
         val metaLp = LinearLayout.LayoutParams(
