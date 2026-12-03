@@ -109,4 +109,871 @@ class MainActivity : Activity(), UiHook {
 
     private fun applyScreenSecurity(forceSecure: Boolean) {
         if (SECURE_SCREEN || forceSecure) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun clearSensitiveInputs() {
+        if (::msg.isInitialized && msg.text.isNotEmpty()) {
+            msg.text.clear()
+        }
+    }
+
+    private fun engageLockUi() {
+        locked = true
+        applyScreenSecurity(true)
+        dismissDialog()
+        clearSensitiveInputs()
+        if (::chatBox.isInitialized && chatBox.childCount > 0) {
+            chatBox.removeAllViews()
+        }
+        if (::rootView.isInitialized) {
+            rootView.visibility = View.INVISIBLE
+        }
+        core.uiVisible = false
+    }
+
+    private fun restoreInstance(s: Bundle?) {
+        if (s == null) return
+        locked = s.getBoolean(KEY_LOCKED, false)
+        leftAt = s.getLong(KEY_LEFT_AT, 0L)
+        permAskedThisSession = s.getBoolean(KEY_PERM_ASKED, false)
+
+        val draft = s.getString(KEY_DRAFT_MSG)
+        if (!locked && !draft.isNullOrEmpty() && ::msg.isInitialized) {
+            val safeDraft = draft.take(MAX_MSG_LEN)
+            msg.setText(safeDraft)
+            msg.setSelection(msg.text.length)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::msg.isInitialized && !locked && core.uiVisible) {
+            outState.putString(KEY_DRAFT_MSG, msg.text.toString().take(MAX_MSG_LEN))
+        }
+        outState.putBoolean(KEY_LOCKED, locked)
+        outState.putLong(KEY_LEFT_AT, leftAt)
+        outState.putBoolean(KEY_PERM_ASKED, permAskedThisSession)
+    }
+
+    fun deviceSecure(): Boolean {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        return km.isDeviceSecure
+    }
+
+    fun lockRequired(): Boolean = core.appLock && deviceSecure()
+
+    fun boot() {
+        core.ui = this
+        if (locked) return
+        if (core.bt == null) {
+            core.say(I18n.noBt(core.lang), YEL)
+            return
+        }
+        val miss = missingPerms()
+        if (miss.isEmpty()) {
+            startMeshService()
+            return
+        }
+        if (!permAskedThisSession) {
+            permAskedThisSession = true
+            requestPermissions(miss.toTypedArray(), REQ_PERMS)
+        } else {
+            promptOpenSettingsIfNeeded(miss)
+        }
+    }
+
+    private fun promptOpenSettingsIfNeeded(miss: List<String>) {
+        if (isFinishing || isDestroyed || locked) return
+        val permanentlyDenied = miss.any { perm ->
+            Build.VERSION.SDK_INT >= 23 && !shouldShowRequestPermissionRationale(perm)
+        }
+        if (!permanentlyDenied) return
+
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("MeshChat")
+            .setMessage(I18n.permNeeded(core.lang))
+            .setPositiveButton("SETTINGS") { _, _ -> openAppSettings() }
+            .setNegativeButton("CLOSE", null)
+            .show()
+    }
+
+    private fun openAppSettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)
+            )
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        } catch (_: Exception) {
+            core.say(I18n.permNeeded(core.lang), YEL)
+        }
+    }
+
+    fun unlockNow() {
+        locked = false
+        leftAt = SystemClock.elapsedRealtime()
+        applyScreenSecurity(false)
+        rootView.visibility = View.VISIBLE
+        core.uiVisible = true
+        rebuildChat()
+        core.clearUnread()
+        boot()
+    }
+
+    fun requestUnlock() {
+        if (authing || isFinishing || isDestroyed) return
+        if (!lockRequired()) {
+            unlockNow()
+            return
+        }
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        val i = km.createConfirmDeviceCredentialIntent("MeshChat", I18n.lockDesc(core.lang))
+        if (i == null) {
+            unlockNow()
+            return
+        }
+        authing = true
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_UNLOCK)
+        } catch (_: Exception) {
+            authing = false
+            finish()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_UNLOCK) return
+        authing = false
+        if (resultCode == RESULT_OK) {
+            unlockNow()
+        } else {
+            engageLockUi()
+            finish()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        core.ui = this
+        if (authing) return
+
+        val elapsed = SystemClock.elapsedRealtime() - leftAt
+        if (!locked && lockRequired() && leftAt > 0L && elapsed > LOCK_AFTER_MS) {
+            locked = true
+        }
+
+        if (locked) {
+            engageLockUi()
+            requestUnlock()
+        } else {
+            applyScreenSecurity(false)
+            rootView.visibility = View.VISIBLE
+            core.uiVisible = true
+            if (::chatBox.isInitialized && chatBox.childCount == 0) {
+                rebuildChat()
+            }
+            core.clearUnread()
+            boot()
+        }
+    }
+
+    override fun onPause() {
+        core.uiVisible = false
+        if (!authing) {
+            leftAt = SystemClock.elapsedRealtime()
+            if (lockRequired() && LOCK_AFTER_MS <= 0L) {
+                engageLockUi()
+            }
+        }
+        super.onPause()
+    }
+
+    override fun onStop() {
+        dismissDialog()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        cancelSendGuard()
+        clearClipRunnable?.let { mainHandler.removeCallbacks(it) }
+        clearClipRunnable = null
+        mainHandler.removeCallbacksAndMessages(null)
+        dismissDialog()
+        clearSensitiveInputs()
+        if (::chatBox.isInitialized) {
+            chatBox.removeAllViews()
+        }
+        if (core.ui === this) {
+            core.ui = null
+        }
+        super.onDestroy()
+    }
+
+    private fun dismissDialog() {
+        try {
+            activeDialog?.dismiss()
+        } catch (_: Exception) {
+        } finally {
+            activeDialog = null
+        }
+    }
+
+    fun missingPerms(): List<String> {
+        val l = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 31) {
+            l.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            l.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return l.filter { perm ->
+            checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun startMeshService() {
+        if (serviceStarted || locked) return
+        try {
+            val i = Intent(this, MeshService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(i)
+            } else {
+                startService(i)
+            }
+            serviceStarted = true
+        } catch (e: Exception) {
+            core.say("[!] service: ${e.message}", YEL)
+            try {
+                core.startMesh()
+                serviceStarted = true
+            } catch (inner: Exception) {
+                core.say("[!] mesh: ${inner.message}", YEL)
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) {
+        @Suppress("DEPRECATION")
+        super.onRequestPermissionsResult(r, p, g)
+        if (r != REQ_PERMS) return
+        val btOk = Build.VERSION.SDK_INT < 31 ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        if (btOk) {
+            startMeshService()
+        } else {
+            core.say(I18n.permNeeded(core.lang), YEL)
+        }
+    }
+
+    override fun onItem(item: ChatItem) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed && !locked) {
+                addBubble(item)
+            }
+        }
+    }
+
+    override fun onContacts() {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed && !locked) {
+                refreshContacts()
+            }
+        }
+    }
+
+    // ---------- theme helpers ----------
+
+    fun theme(): Theme = THEMES[core.themeIdx.coerceIn(0, THEMES.size - 1)]
+
+    fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    fun roundBg(color: Int, tl: Int, tr: Int, br: Int, bl: Int): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            val a = dp(tl).toFloat()
+            val b = dp(tr).toFloat()
+            val c = dp(br).toFloat()
+            val d = dp(bl).toFloat()
+            setCornerRadii(floatArrayOf(a, a, b, b, c, c, d, d))
+        }
+
+    fun ovalBg(color: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+        }
+
+    fun applyTheme() {
+        val t = theme()
+        rootView.setBackgroundColor(t.bgc)
+        scroll.setBackgroundColor(t.bgc)
+        headerBar.setBackgroundColor(t.hd)
+        targetBar.setBackgroundColor(t.hd)
+        titleTv.setTextColor(t.hdt)
+        subTv.setTextColor(t.sub)
+        menuTv.setTextColor(t.hdt)
+        groupBadge.setTextColor(t.hdt)
+        avatarTv.background = ovalBg(t.acc)
+        avatarTv.setTextColor(t.accT)
+        inputBar.setBackgroundColor(t.bar)
+        msg.setTextColor(t.inT)
+        msg.setHintTextColor(t.tm)
+        msg.background = roundBg(t.field, 20, 20, 20, 20)
+        sendTv.background = ovalBg(t.acc)
+        sendTv.setTextColor(t.accT)
+        sendTv.alpha = if (sending) 0.45f else 1f
+
+        if (Build.VERSION.SDK_INT >= 21) {
+            @Suppress("DEPRECATION")
+            run {
+                window.statusBarColor = t.hd
+                window.navigationBarColor = t.bar
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 23) {
+            @Suppress("DEPRECATION")
+            val f = window.decorView.systemUiVisibility
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = if (t.light) {
+                f or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            } else {
+                f and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+            }
+        }
+        refreshContacts()
+        if (!locked) {
+            rebuildChat()
+        }
+    }
+
+    // ---------- chat bubbles ----------
+
+    fun isNearBottom(): Boolean {
+        val lastChild = chatBox.getChildAt(chatBox.childCount - 1) ?: return true
+        val diff = lastChild.bottom - (scroll.height + scroll.scrollY)
+        return diff <= dp(NEAR_BOTTOM_DP)
+    }
+
+    fun formatStamp(ts: Long): String {
+        return try {
+            timeFmt.format(java.util.Date(ts))
+        } catch (_: Exception) {
+            "--:--"
+        }
+    }
+
+    fun bubbleView(item: ChatItem): View {
+        val t = theme()
+        val screenW = resources.displayMetrics.widthPixels
+        val maxW = (screenW * 0.78f).toInt()
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(3)
+        lp.bottomMargin = dp(3)
+
+        if (item.kind == 0) {
+            val tv = TextView(this).apply {
+                text = item.text
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTextColor(if (item.tag == YEL) t.warn else t.sub)
+                background = roundBg(t.inB, 12, 12, 12, 12)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                maxWidth = (screenW * 0.9f).toInt()
+                setTextIsSelectable(true)
+            }
+            lp.gravity = Gravity.CENTER_HORIZONTAL
+            tv.layoutParams = lp
+            return tv
+        }
+
+        val out = item.kind == 2
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = if (out) {
+                roundBg(t.outB, 12, 12, 4, 12)
+            } else {
+                roundBg(t.inB, 12, 12, 12, 4)
+            }
+            setPadding(dp(10), dp(6), dp(10), dp(4))
+        }
+
+        if (item.who.isNotEmpty()) {
+            box.addView(TextView(this).apply {
+                text = item.who
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(
+                    if (out) t.outT
+                    else if (item.tag == GREEN) t.acc
+                    else t.warn
+                )
+                maxWidth = maxW
+            })
+        }
+
+        box.addView(TextView(this).apply {
+            text = item.text
+            textSize = 15f
+            setTextColor(if (out) t.outT else t.inT)
+            maxWidth = maxW
+            setTextIsSelectable(true)
+        })
+
+        box.addView(
+            TextView(this).apply {
+                text = formatStamp(item.ts) + (if (out) " ✓" else "")
+                textSize = 11f
+                gravity = Gravity.END
+                setTextColor(if (out) t.outT else t.tm)
+                alpha = if (out) 0.7f else 1f
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        lp.gravity = if (out) Gravity.END else Gravity.START
+        box.layoutParams = lp
+        return box
+    }
+
+    fun addBubble(item: ChatItem) {
+        val stickBottom = item.kind == 2 || isNearBottom()
+        chatBox.addView(bubbleView(item))
+        while (chatBox.childCount > MAX_BUBBLES) {
+            chatBox.removeViewAt(0)
+        }
+        if (stickBottom) {
+            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
+    fun rebuildChat() {
+        chatBox.removeAllViews()
+        val snap = synchronized(core.items) { ArrayList(core.items) }
+        for (item in snap) {
+            chatBox.addView(bubbleView(item))
+        }
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    // ---------- layout ----------
+
+    fun ui() {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        rootView = root
+
+        headerBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(4), dp(8))
+        }
+
+        avatarTv = TextView(this).apply {
+            text = "M"
+            textSize = 16f
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        headerBar.addView(avatarTv, LinearLayout.LayoutParams(dp(40), dp(40)))
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, dp(8), 0)
+        }
+        titleTv = TextView(this).apply {
+            text = "MeshChat"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+        }
+        subTv = TextView(this).apply {
+            textSize = 11f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        col.addView(titleTv)
+        col.addView(subTv)
+        headerBar.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        menuTv = TextView(this).apply {
+            text = "⋮"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(4), dp(14), dp(4))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showMenu() }
+        }
+        headerBar.addView(menuTv)
+        root.addView(headerBar)
+
+        targetBar = FrameLayout(this).apply { setPadding(dp(12), dp(2), dp(12), dp(2)) }
+        spin = Spinner(this)
+        groupBadge = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), dp(12), dp(4), dp(12))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { groupDialog() }
+        }
+        targetBar.addView(spin)
+        targetBar.addView(groupBadge)
+        root.addView(targetBar)
+
+        chatBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        scroll = ScrollView(this).apply { addView(chatBox) }
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        inputBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+
+        msg = EditText(this).apply {
+            maxLines = 4
+            textSize = 15f
+            filters = arrayOf(InputFilter.LengthFilter(MAX_MSG_LEN))
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    send()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        inputBar.addView(msg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        sendTv = TextView(this).apply {
+            text = "↑"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { send() }
+        }
+        val sendLp = LinearLayout.LayoutParams(dp(44), dp(44))
+        sendLp.leftMargin = dp(8)
+        inputBar.addView(sendTv, sendLp)
+        root.addView(inputBar)
+
+        setContentView(root)
+        switchModeView()
+    }
+
+    fun switchModeView() {
+        spin.visibility = if (core.groupMode) View.GONE else View.VISIBLE
+        groupBadge.visibility = if (core.groupMode) View.VISIBLE else View.GONE
+    }
+
+    fun applyTexts() {
+        val l = core.lang
+        subTv.text = I18n.header(l)
+        groupBadge.text = I18n.groupSummary(l, core.groupName, core.groupPass.isNotEmpty())
+        msg.hint = I18n.msgHint(l)
+        sendTv.contentDescription = I18n.sendBtn(l)
+    }
+
+    // ---------- menu and dialogs ----------
+
+    fun plain(s: String): String = s.removePrefix("[ ").removeSuffix(" ]")
+
+    fun showMenu() {
+        if (locked || isFinishing || isDestroyed) return
+        val l = core.lang
+        val items = arrayOf(
+            if (core.groupMode) {
+                "${I18n.modeGroup(l)} -> ${I18n.modeContact(l)}"
+            } else {
+                "${I18n.modeContact(l)} -> ${I18n.modeGroup(l)}"
+            },
+            plain(I18n.actionBtn(l, core.groupMode)),
+            plain(I18n.copyBtn(l)),
+            "${I18n.menuTheme(l)}: ${theme().name}",
+            "${I18n.menuLanguage(l)}: ${core.lang.label}",
+            plain(I18n.lockBtn(l, core.appLock))
+        )
+
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        core.setGroupMode(!core.groupMode)
+                        applyTexts()
+                        switchModeView()
+                    }
+                    1 -> if (core.groupMode) groupDialog() else verifyDialog()
+                    2 -> copyLast()
+                    3 -> themeDialog()
+                    4 -> langDialog()
+                    5 -> toggleLock()
+                }
+            }
+            .show()
+    }
+
+    fun themeDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val names = THEMES.map { it.name }.toTypedArray()
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle(I18n.menuTheme(core.lang))
+            .setItems(names) { _, i ->
+                core.setTheme(i)
+                applyTheme()
+            }
+            .show()
+    }
+
+    fun langDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val names = Lang.entries.map {
+            when (it) {
+                Lang.EN -> "English"
+                Lang.ID -> "Indonesia"
+                Lang.RU -> "Русский"
+                Lang.DE -> "Deutsch"
+            }
+        }.toTypedArray()
+
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle(I18n.menuLanguage(core.lang))
+            .setItems(names) { _, i ->
+                core.setLang(Lang.entries.getOrElse(i) { Lang.EN })
+                applyTexts()
+            }
+            .show()
+    }
+
+    fun toggleLock() {
+        val next = !core.appLock
+        if (next && !deviceSecure()) {
+            core.say(I18n.lockNoScreenLock(core.lang), YEL)
+            return
+        }
+        core.setAppLock(next)
+        applyTexts()
+        if (next) {
+            engageLockUi()
+            requestUnlock()
+        } else {
+            applyScreenSecurity(false)
+        }
+    }
+
+    private fun scheduleClipboardWipe(copiedValue: String) {
+        clearClipRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val current = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+                if (current == copiedValue) {
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        cm.clearPrimaryClip()
+                    } else {
+                        cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        clearClipRunnable = r
+        mainHandler.postDelayed(r, CLIP_CLEAR_MS)
+    }
+
+    fun copyLast() {
+        var targetText: String? = core.lastMsg
+        if (targetText.isNullOrEmpty()) {
+            core.say(I18n.noMsg(core.lang), YEL)
+            return
+        }
+        val clip = ClipData.newPlainText("meshchat", targetText)
+        if (Build.VERSION.SDK_INT >= 33) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(clip)
+        scheduleClipboardWipe(targetText)
+        targetText = null
+        core.say(I18n.copied(core.lang), DIM)
+    }
+
+    fun refreshContacts() {
+        val t = theme()
+        val p = spin.selectedItemPosition
+        val names = synchronized(core.contacts) {
+            core.contacts.keys.map { core.label(it) }
+        }
+        spin.adapter = object : ArrayAdapter<String>(
+            this@MainActivity,
+            android.R.layout.simple_spinner_dropdown_item,
+            names
+        ) {
+            override fun getView(i: Int, v: View?, g: ViewGroup): View =
+                (super.getView(i, v, g) as TextView).apply {
+                    setTextColor(t.hdt)
+                    textSize = 14f
+                }
+
+            override fun getDropDownView(i: Int, v: View?, g: ViewGroup): View =
+                (super.getDropDownView(i, v, g) as TextView).apply {
+                    setTextColor(t.hdt)
+                    setBackgroundColor(t.bar)
+                }
+        }
+        if (p in names.indices) {
+            spin.setSelection(p)
+        }
+    }
+
+    fun selectedKey(): String? {
+        val i = spin.selectedItemPosition
+        val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
+        return if (i in keys.indices) keys[i] else null
+    }
+
+    fun verifyDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val k = selectedKey()
+        if (k == null) {
+            core.say(I18n.needInput(core.lang), YEL)
+            return
+        }
+        val nm = synchronized(core.contacts) { core.contacts[k] } ?: "?"
+        val ok = k in core.verified
+
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle(nm)
+            .setMessage(
+                "Fingerprint:\n${fpFull(ub(k))}\n\nSelf:\n${fpFull(core.ident.bundle)}\n\n" +
+                    "ID: ${fpShort(k)} (${I18n.verifiedTag(core.lang, ok)})"
+            )
+            .setPositiveButton(if (ok) "UNVERIFY" else "VERIFY ✓") { _, _ ->
+                core.setVerified(k, !ok)
+                refreshContacts()
+            }
+            .setNegativeButton("CLOSE", null)
+            .show()
+    }
+
+    fun groupDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(6))
+        }
+        val nameInp = EditText(this).apply {
+            setText(core.groupName.take(MAX_GROUP_NAME_LEN))
+            filters = arrayOf(InputFilter.LengthFilter(MAX_GROUP_NAME_LEN))
+            hint = "Group name"
+        }
+        val passInp = EditText(this).apply {
+            hint = if (core.groupPass.isNotEmpty()) {
+                "New passphrase (leave blank to keep current)"
+            } else {
+                "Group passphrase (min $MIN_GROUP_PASS chars)"
+            }
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        box.addView(nameInp)
+        box.addView(passInp)
+
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle(I18n.modeGroup(core.lang))
+            .setView(box)
+            .setPositiveButton("OK") { _, _ ->
+                val rawName = nameInp.text.toString().take(MAX_GROUP_NAME_LEN)
+                val nn = core.cleanName(rawName).ifEmpty { "mesh-room" }
+                val enteredPass = passInp.text.toString()
+                val finalPass = if (enteredPass.isEmpty() && core.groupPass.isNotEmpty()) {
+                    core.groupPass
+                } else {
+                    enteredPass
+                }
+                passInp.text.clear()
+                if (core.setGroup(nn, finalPass)) {
+                    applyTexts()
+                }
+            }
+            .setNegativeButton("CANCEL") { _, _ ->
+                passInp.text.clear()
+            }
+            .show()
+    }
+
+    private fun cancelSendGuard() {
+        sendGuardRunnable?.let { mainHandler.removeCallbacks(it) }
+        sendGuardRunnable = null
+    }
+
+    private fun setSendingState(active: Boolean) {
+        sending = active
+        if (::sendTv.isInitialized) {
+            sendTv.isEnabled = !active
+            sendTv.alpha = if (active) 0.45f else 1f
+        }
+    }
+
+    fun send() {
+        if (locked || sending) return
+        val t = msg.text.toString().trim().take(MAX_MSG_LEN)
+        if (t.isEmpty()) {
+            core.say(I18n.needInput(core.lang), YEL)
+            return
+        }
+        val tk = if (core.groupMode) null else selectedKey()
+        setSendingState(true)
+
+        cancelSendGuard()
+        val guard = Runnable {
+            if (sending) {
+                setSendingState(false)
+            }
+        }
+        sendGuardRunnable = guard
+        mainHandler.postDelayed(guard, SEND_GUARD_MS)
+
+        core.send(t, tk) {
+            cancelSendGuard()
+            runOnUiThread {
+                setSendingState(false)
+                if (!isFinishing && !isDestroyed) {
+                    msg.text.clear()
+                }
+            }
+        }
+    }
+}
