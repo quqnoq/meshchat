@@ -268,7 +268,7 @@ class Core private constructor(private val appCtx: Context) {
         return "$nm$mark"
     }
 
-    fun setGroupMode(enabled: Boolean) {
+    fun updateGroupMode(enabled: Boolean) {
         groupMode = enabled
         prefs.edit().putBoolean("group_mode", enabled).apply()
     }
@@ -292,12 +292,12 @@ class Core private constructor(private val appCtx: Context) {
         prefs.edit().putInt("theme_idx", safe).apply()
     }
 
-    fun setLang(newLang: Lang) {
+    fun updateLang(newLang: Lang) {
         lang = newLang
         prefs.edit().putString("lang", newLang.name).apply()
     }
 
-    fun setAppLock(enabled: Boolean) {
+    fun updateAppLock(enabled: Boolean) {
         appLock = enabled
         prefs.edit().putBoolean("app_lock", enabled).apply()
     }
@@ -596,4 +596,3 @@ class Core private constructor(private val appCtx: Context) {
             }
     }
 }
-
