@@ -72,23 +72,25 @@ object MeshCrypto {
         ).joinToString("|")
     }
 
-    fun open(line: String, priv: PrivateKey): String? = try {
-        val p = line.split("|")
-        if (p.size != 5) return null
-        val ephPub = ub(p[2])
-        val iv = ub(p[3])
-        val ct = ub(p[4])
-        if (ephPub.isEmpty() || iv.size != 12 || ct.isEmpty()) return null
+    fun open(line: String, priv: PrivateKey): String? {
+        return try {
+            val p = line.split("|")
+            if (p.size != 5) return null
+            val ephPub = ub(p[2])
+            val iv = ub(p[3])
+            val ct = ub(p[4])
+            if (ephPub.isEmpty() || iv.size != 12 || ct.isEmpty()) return null
 
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, deriveAes(priv, ephPub), GCMParameterSpec(128, iv))
-        val pt = cipher.doFinal(ct)
-        if (pt.size < 2) return null
-        val n = ((pt[0].toInt() and 0xFF) shl 8) or (pt[1].toInt() and 0xFF)
-        if (n < 0 || n + 2 > pt.size) return null
-        String(pt, 2, n, Charsets.UTF_8)
-    } catch (_: Exception) {
-        null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, deriveAes(priv, ephPub), GCMParameterSpec(128, iv))
+            val pt = cipher.doFinal(ct)
+            if (pt.size < 2) return null
+            val n = ((pt[0].toInt() and 0xFF) shl 8) or (pt[1].toInt() and 0xFF)
+            if (n < 0 || n + 2 > pt.size) return null
+            String(pt, 2, n, Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
     }
 }
 
@@ -189,17 +191,19 @@ class Core private constructor(private val appCtx: Context) {
         return "${b64(cipher.iv)}:${b64(ct)}"
     }
 
-    private fun unsealPrivKey(sealed: String): ByteArray? = try {
-        val parts = sealed.split(":")
-        if (parts.size != 2) return null
-        val iv = ub(parts[0])
-        val ct = ub(parts[1])
-        if (iv.size != 12 || ct.isEmpty()) return null
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateWrapperKey(), GCMParameterSpec(128, iv))
-        cipher.doFinal(ct)
-    } catch (_: Exception) {
-        null
+    private fun unsealPrivKey(sealed: String): ByteArray? {
+        return try {
+            val parts = sealed.split(":")
+            if (parts.size != 2) return null
+            val iv = ub(parts[0])
+            val ct = ub(parts[1])
+            if (iv.size != 12 || ct.isEmpty()) return null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateWrapperKey(), GCMParameterSpec(128, iv))
+            cipher.doFinal(ct)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun loadOrCreateIdentity(): IdentityBundle {
@@ -421,4 +425,161 @@ class Core private constructor(private val appCtx: Context) {
                         false
                     } else {
                         relayStore[pktId] = line
-                        while (relayStore
+                        while (relayStore.size > 256) {
+                            val firstKey = relayStore.keys.firstOrNull() ?: break
+                            relayStore.remove(firstKey)
+                        }
+                        true
+                    }
+                }
+                if (!isNew) return
+
+                val plain = MeshCrypto.open(line, ident.priv)
+                if (plain != null) {
+                    synchronized(relayStore) {
+                        relayStore[pktId] = listOf(pktId, "0", p[2], p[3], p[4]).joinToString("|")
+                    }
+                    lastMsg = plain
+                    val senderHint = fpShort(p[2])
+                    pushItem(
+                        ChatItem(
+                            kind = 1,
+                            who = senderHint,
+                            text = plain,
+                            tag = GREEN
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startMesh() {
+        synchronized(lockObj) {
+            if (meshRunning) return
+            meshRunning = true
+            stopRequested = false
+        }
+        val adapter = bt ?: run {
+            synchronized(lockObj) { meshRunning = false }
+            return
+        }
+        if (!adapter.isEnabled) {
+            say("[!] Bluetooth nonaktif", YEL)
+            synchronized(lockObj) { meshRunning = false }
+            return
+        }
+
+        say("[..] Mesh RFCOMM aktif", DIM)
+
+        Thread {
+            try {
+                val server = adapter.listenUsingInsecureRfcommWithServiceRecord("meshchat", APP_UUID)
+                while (!stopRequested) {
+                    try {
+                        val sock = server.accept()
+                        exchange(sock, isClient = false)
+                    } catch (_: Exception) {
+                        if (stopRequested) break
+                    }
+                }
+                try { server.close() } catch (_: Exception) {}
+            } catch (e: Exception) {
+                say("[!] Server socket: ${e.message}", YEL)
+            } finally {
+                synchronized(lockObj) { meshRunning = false }
+            }
+        }.start()
+
+        Thread {
+            while (!stopRequested) {
+                val bonded = try {
+                    adapter.bondedDevices?.toList().orEmpty()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                for (dev in bonded) {
+                    if (stopRequested) break
+                    try {
+                        adapter.cancelDiscovery()
+                        val sock: BluetoothSocket = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
+                        sock.connect()
+                        exchange(sock, isClient = true)
+                    } catch (_: Exception) {
+                    }
+                }
+                try {
+                    Thread.sleep(8000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }.start()
+    }
+
+    fun stopMesh() {
+        stopRequested = true
+        synchronized(lockObj) {
+            meshRunning = false
+        }
+    }
+
+    private fun exchange(socket: BluetoothSocket, isClient: Boolean) {
+        socket.use { sock ->
+            val writer = sock.outputStream.bufferedWriter(Charsets.UTF_8)
+            val reader = sock.inputStream.bufferedReader(Charsets.UTF_8)
+
+            fun pushFrames() {
+                val myName = cleanName(
+                    try {
+                        @Suppress("DEPRECATION")
+                        bt?.name ?: "Node"
+                    } catch (_: Exception) {
+                        "Node"
+                    }
+                ).ifEmpty { "Node" }
+                writer.write("PUB|$myName\vert{}${b64(ident.pubDer)}\n")
+
+                val contactSnap = synchronized(contacts) { contacts.entries.toList() }
+                for (entry in contactSnap) {
+                    writer.write("PUB|${entry.value}\vert{}${entry.key}\n")
+                }
+
+                val relaySnap = synchronized(relayStore) { relayStore.values.toList() }
+                for (rawLine in relaySnap) {
+                    val parts = rawLine.split("|")
+                    if (parts.size == 5) {
+                        val ttl = parts[1].toIntOrNull() ?: 0
+                        if (ttl > 0) {
+                            val nextLine = listOf(
+                                parts[0],
+                                (ttl - 1).toString(),
+                                parts[2],
+                                parts[3],
+                                parts[4]
+                            ).joinToString("|")
+                            writer.write("$nextLine\n")
+                        }
+                    } else if (parts.size == 4 && parts[0] == "GRP") {
+                        writer.write("$rawLine\n")
+                    }
+                }
+                writer.write("END\n")
+                writer.flush()
+            }
+
+            fun pullFrames() {
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line == "END") break
+                    onWireLine(line)
+                }
+            }
+
+            if (isClient) {
+                pushFrames()
+                pullFrames()
+            } else {
+                pullFrames()
+                pushFrames()
