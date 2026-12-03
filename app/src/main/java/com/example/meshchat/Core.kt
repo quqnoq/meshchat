@@ -173,7 +173,7 @@ object MeshCrypto {
 
         val ephPubEnc = eph.public.encoded
         val ecdh = ecdhSecret(eph.private, recipDer)
-        val enc = MLKEMGenerator(rnd).generateEncapsulatedSecret(kemPubFromBytes(recipKemPub))
+        val enc = MLKEMGenerator(rnd).generateEncapsulated(kemPubFromBytes(recipKemPub))
         val kemCt = enc.encapsulation
         val aes = deriveHybridAes(ecdh, enc.secret, ephPubEnc, kemCt)
 
