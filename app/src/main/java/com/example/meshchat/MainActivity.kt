@@ -33,11 +33,13 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -50,7 +52,7 @@ class MainActivity : Activity(), UiHook {
     lateinit var rootView: LinearLayout
     lateinit var headerBar: LinearLayout
     lateinit var avatarTv: TextView
-    lateinit var titleTv: TextView
+    lateinit var logoIv: ImageView
     lateinit var subTv: TextView
     lateinit var menuTv: TextView
     lateinit var statusTv: TextView
@@ -102,6 +104,8 @@ class MainActivity : Activity(), UiHook {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
+        // Sembunyikan bar judul bawaan (tulisan "MeshChat" paling atas)
+        requestWindowFeature(Window.FEATURE_NO_TITLE)
         core = Core.get(applicationContext)
         core.ui = this
 
@@ -463,7 +467,7 @@ class MainActivity : Activity(), UiHook {
         scroll.setBackgroundColor(t.bgc)
         headerBar.setBackgroundColor(t.hd)
         targetBar.setBackgroundColor(t.hd)
-        titleTv.setTextColor(t.hdt)
+        logoIv.setColorFilter(t.hdt)
         subTv.setTextColor(t.sub)
         menuTv.setTextColor(t.hdt)
         groupBadge.setTextColor(t.hdt)
@@ -776,18 +780,20 @@ class MainActivity : Activity(), UiHook {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(8), 0)
         }
-        titleTv = TextView(this).apply {
-            text = "MeshChat"
-            textSize = 17f
-            typeface = Typeface.DEFAULT_BOLD
-            maxLines = 1
+        // Logo jaring menggantikan tulisan "MeshChat"
+        logoIv = ImageView(this).apply {
+            setImageResource(R.drawable.mesh_logo_96)
+            scaleType = ImageView.ScaleType.FIT_START
         }
         subTv = TextView(this).apply {
             textSize = 11f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        col.addView(titleTv)
+        col.addView(
+            logoIv,
+            LinearLayout.LayoutParams(dp(30), dp(30)).apply { bottomMargin = dp(2) }
+        )
         col.addView(subTv)
         headerBar.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -888,6 +894,7 @@ class MainActivity : Activity(), UiHook {
         groupBadge.text = I18n.groupSummary(l, core.groupName, core.groupPass.isNotEmpty())
         msg.hint = I18n.msgHint(l)
         sendTv.contentDescription = I18n.sendBtn(l)
+        logoIv.contentDescription = "MeshChat"
     }
 
     // ---------- menu and dialogs ----------
