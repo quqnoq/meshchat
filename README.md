@@ -4,13 +4,14 @@
 
 <h1 align="center">MeshChat</h1>
 
-Encrypted offline chat for Android. Send messages between phones over Bluetooth, no internet needed.
+Encrypted offline chat for Android. Send text messages between phones over Bluetooth, no internet needed.
 
 > **Status:** experimental and not audited. Don't rely on it for sensitive communication.
 
 ## Features
 
 - Works offline over Bluetooth RFCOMM, no internet or server
+- Text only: no photos, files or other media are sent between phones
 - **Direct chat:** end-to-end encryption with ECDH (`secp256r1`) + AES-256-GCM, a fresh ephemeral key per message, and packet padding (256 / 512 / 2048 / 4096 bytes)
 - **Signed messages:** every direct message is signed with the sender's identity key (ECDSA, SHA-256) inside the encrypted payload. The signature covers the packet ID, the recipient, the sender and the message, so messages cannot be forged, altered or redirected to another recipient
 - **Fingerprint verification** (`VERIFY` / `UNVERIFY`): sender names are shown in green with a ✓ only after you verify the contact; unverified senders are shown in yellow
@@ -18,7 +19,20 @@ Encrypted offline chat for Android. Send messages between phones over Bluetooth,
 - Identity private key is wrapped with an Android Keystore AES-256-GCM key; Android cloud backup is disabled
 - Background Bluetooth mesh service (`MeshService`) with a relay store for multi-hop forwarding of direct messages across paired devices
 - Duplicate message suppression for both direct and group messages
-- Multi-theme UI, multi-language support (EN, ID, RU, DE), optional device-credential app lock (`FLAG_SECURE`), and automatic clipboard wipe after 30 seconds
+
+### Appearance
+
+- Three themes (Matrix Dark, Slate Light, Mesh Dark) and six accent colors (green, blue, purple, orange, pink, red)
+- Flat message blocks: incoming messages have an accent bar on the left, and the time sits under each message
+- A status strip under the header shows the mesh state and the number of contacts. System notices appear there briefly instead of cluttering the chat
+- Optional local profile photo (see [How to use](#how-to-use))
+
+### Privacy and security
+
+- Optional device-credential app lock
+- Screenshots and screen recording are blocked inside the app (`FLAG_SECURE`)
+- Automatic clipboard wipe 30 seconds after copying a message
+- Multi-language support (EN, ID, RU, DE)
 
 ## Requirements
 
@@ -32,7 +46,12 @@ Encrypted offline chat for Android. Send messages between phones over Bluetooth,
 2. If Android asks, allow "Install unknown apps" for your browser or file manager.
 3. Open the app and allow Bluetooth (and notification on Android 13+) permissions.
 
-> **Updating:** builds are signed with a debug key that changes on every build, so Android refuses to install a new APK over an old one. Uninstall the old app first. This resets your identity key and your verified contacts.
+> **"Play Protect hasn't seen this app before":** Google shows this for any new app installed from outside the Play Store. It is not a malware verdict. Tap **Scan app** to continue. To check that your download is genuine, compare the SHA-256 in the release notes with the checksum of the file you downloaded.
+
+> **Updating:** the release notes say whether the APK is a **Signed release APK** or a **Debug APK**.
+>
+> - **Signed release APK:** signed with the same key on every build, so you can install it over the old version and keep your data.
+> - **Debug APK:** signed with a debug key that changes on every build, so Android refuses to install it over an old one. Uninstall the old app first. This resets your identity key and your verified contacts.
 
 ## How to use
 
@@ -41,21 +60,33 @@ Encrypted offline chat for Android. Send messages between phones over Bluetooth,
 3. Select a contact from the dropdown, type a message, and tap `↑`.
 4. For group chat, switch to group mode via the `⋮` menu and set the **same room name and passphrase** on every phone. Use a passphrase; without one the room is not encrypted.
 5. Open the `⋮` menu to verify a contact's fingerprint (compare it with your contact over a trusted channel, such as in person), change theme/language, copy the last message, or enable app lock.
+6. Choose **Photo & color** in the `⋮` menu to pick an accent color and change or remove your profile photo. You can also tap your avatar in the header to change the photo, or long-press it to remove the photo.
 
 ## Build from source
 
 The APK is built automatically by GitHub Actions (`.github/workflows/build.yml`), which also generates the Gradle project and `AndroidManifest.xml`, from:
 
-- `Contracts.kt` — constants, themes, translations, and helpers
+- `Contracts.kt` — constants, themes, accent colors, translations, and helpers
 - `Core.kt` — cryptography, storage, contacts, group mode, and Bluetooth RFCOMM relay
 - `MeshService.kt` — foreground service keeping the Bluetooth mesh running
-- `MainActivity.kt` — chat UI, dialogs, permissions, and app lock
+- `MainActivity.kt` — chat UI, dialogs, profile photo, permissions, and app lock
 
 To run a build manually:
 
 1. Open the **Actions** tab.
 2. Select **Build MeshChat** and click **Run workflow** (or open the latest completed run).
 3. Download `MeshChat.apk` from **Releases** or `meshchat-apk` under **Artifacts**.
+
+### Signed releases
+
+To publish signed release APKs, add these repository secrets under **Settings → Secrets and variables → Actions**:
+
+- `KEYSTORE_BASE64` — your keystore file, base64-encoded
+- `KEYSTORE_PASSWORD`
+- `KEY_ALIAS`
+- `KEY_PASSWORD`
+
+Without these secrets the workflow builds a debug APK. Never commit your keystore or its passwords to the repository, and keep a private backup: if you lose the key, existing users can no longer update in place.
 
 ## Limitations
 
@@ -66,8 +97,10 @@ To run a build manually:
 - Contact names are learned from unauthenticated announcements, so a name can be spoofed. Always rely on the fingerprint check (`VERIFY`), not the displayed name.
 - A very old message can be replayed once it has been evicted from the packet cache.
 - Messages are only as private as the Bluetooth link allows: metadata such as which devices are nearby and when they connect is not hidden.
+- Your profile photo stays on your own phone. It is stored in the app's private storage, is not sent to contacts, and is removed when you uninstall the app.
 - Not audited. Treat it as an experiment.
 
 ## License
 
 Released into the public domain under the Unlicense. See the [LICENSE](LICENSE) file.
+
