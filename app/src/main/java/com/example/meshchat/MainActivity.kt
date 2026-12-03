@@ -10,8 +10,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.Outline
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -26,6 +32,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
@@ -46,6 +53,7 @@ class MainActivity : Activity(), UiHook {
     lateinit var titleTv: TextView
     lateinit var subTv: TextView
     lateinit var menuTv: TextView
+    lateinit var statusTv: TextView
     lateinit var targetBar: FrameLayout
     lateinit var spin: Spinner
     lateinit var groupBadge: TextView
@@ -67,6 +75,8 @@ class MainActivity : Activity(), UiHook {
     var permAskedThisSession = false
     var leftAt = 0L
 
+    private var avatarBmp: Bitmap? = null
+
     val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
 
     companion object {
@@ -75,6 +85,8 @@ class MainActivity : Activity(), UiHook {
         private const val KEY_LEFT_AT = "left_at"
         private const val KEY_PERM_ASKED = "perm_asked"
         private const val REQ_PERMS = 1
+        private const val REQ_PHOTO = 2002
+        private const val AVATAR_PX = 256
         private const val MAX_BUBBLES = 300
         private const val MAX_MSG_LEN = 2000
         private const val MAX_GROUP_NAME_LEN = 32
@@ -83,12 +95,18 @@ class MainActivity : Activity(), UiHook {
         private const val CLIP_CLEAR_MS = 30_000L
     }
 
+    private val restoreSub = Runnable {
+        updateStatus()
+        statusTv.setTextColor(theme().sub)
+    }
+
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         core = Core.get(applicationContext)
         core.ui = this
 
         ui()
+        loadAvatar()
         restoreInstance(s)
         applyTexts()
         applyTheme()
@@ -252,6 +270,12 @@ class MainActivity : Activity(), UiHook {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PHOTO) {
+            if (resultCode == RESULT_OK) {
+                data?.data?.let { saveAvatar(it) }
+            }
+            return
+        }
         if (requestCode != REQ_UNLOCK) return
         authing = false
         if (resultCode == RESULT_OK) {
@@ -394,7 +418,11 @@ class MainActivity : Activity(), UiHook {
 
     // ---------- theme helpers ----------
 
-    fun theme(): Theme = THEMES[core.themeIdx.coerceIn(0, THEMES.size - 1)]
+    fun theme(): Theme {
+        val base = THEMES[core.themeIdx.coerceIn(0, THEMES.size - 1)]
+        val i = core.accentIdx
+        return if (i in ACCENTS.indices) base.withAccent(ACCENTS[i].second) else base
+    }
 
     fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
@@ -414,6 +442,17 @@ class MainActivity : Activity(), UiHook {
             setColor(color)
         }
 
+    fun accentBg(bar: Int, fill: Int): LayerDrawable {
+        val ld = LayerDrawable(
+            arrayOf(
+                roundBg(bar, 8, 8, 8, 8),
+                roundBg(fill, 0, 8, 8, 0)
+            )
+        )
+        ld.setLayerInset(1, dp(3), 0, 0, 0)
+        return ld
+    }
+
     fun applyTheme() {
         val t = theme()
         rootView.setBackgroundColor(t.bgc)
@@ -424,13 +463,14 @@ class MainActivity : Activity(), UiHook {
         subTv.setTextColor(t.sub)
         menuTv.setTextColor(t.hdt)
         groupBadge.setTextColor(t.hdt)
-        avatarTv.background = ovalBg(t.acc)
-        avatarTv.setTextColor(t.accT)
+        applyAvatar()
+        statusTv.setBackgroundColor(mixColor(t.hd, t.bgc, 0.5f))
+        statusTv.setTextColor(t.sub)
         inputBar.setBackgroundColor(t.bar)
         msg.setTextColor(t.inT)
         msg.setHintTextColor(t.tm)
-        msg.background = roundBg(t.field, 20, 20, 20, 20)
-        sendTv.background = ovalBg(t.acc)
+        msg.background = roundBg(t.field, 10, 10, 10, 10)
+        sendTv.background = roundBg(t.acc, 10, 10, 10, 10)
         sendTv.setTextColor(t.accT)
         sendTv.alpha = if (sending) 0.45f else 1f
 
@@ -454,6 +494,105 @@ class MainActivity : Activity(), UiHook {
         refreshContacts()
         if (!locked) {
             rebuildChat()
+        }
+    }
+
+    // ---------- avatar ----------
+
+    private fun photoFile() = java.io.File(filesDir, "profile.jpg")
+
+    private fun loadAvatar() {
+        avatarBmp = try {
+            if (photoFile().exists()) {
+                BitmapFactory.decodeFile(photoFile().absolutePath)
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun applyAvatar() {
+        val t = theme()
+        val bmp = avatarBmp
+        if (bmp != null) {
+            avatarTv.background = BitmapDrawable(resources, bmp)
+            avatarTv.text = ""
+        } else {
+            avatarTv.background = roundBg(t.acc, 10, 10, 10, 10)
+            avatarTv.text = "M"
+        }
+        avatarTv.setTextColor(t.accT)
+    }
+
+    private fun pickPhoto() {
+        if (locked || authing) return
+        val i = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_PHOTO)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun removeAvatar() {
+        photoFile().delete()
+        avatarBmp = null
+        applyAvatar()
+    }
+
+    private fun saveAvatar(uri: Uri) {
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= AVATAR_PX &&
+                bounds.outHeight / (sample * 2) >= AVATAR_PX
+            ) {
+                sample *= 2
+            }
+
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val raw = contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            } ?: return
+
+            var deg = 0f
+            if (Build.VERSION.SDK_INT >= 24) {
+                contentResolver.openInputStream(uri)?.use {
+                    val o = android.media.ExifInterface(it).getAttributeInt(
+                        android.media.ExifInterface.TAG_ORIENTATION,
+                        android.media.ExifInterface.ORIENTATION_NORMAL
+                    )
+                    deg = when (o) {
+                        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                }
+            }
+
+            val side = minOf(raw.width, raw.height)
+            val sq = Bitmap.createBitmap(
+                raw, (raw.width - side) / 2, (raw.height - side) / 2,
+                side, side, Matrix().apply { postRotate(deg) }, true
+            )
+            val out = Bitmap.createScaledBitmap(sq, AVATAR_PX, AVATAR_PX, true)
+
+            photoFile().outputStream().use {
+                out.compress(Bitmap.CompressFormat.JPEG, 90, it)
+            }
+            avatarBmp = out
+            applyAvatar()
+        } catch (e: Exception) {
+            core.say("[!] photo: ${e.message}", YEL)
         }
     }
 
@@ -481,8 +620,8 @@ class MainActivity : Activity(), UiHook {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        lp.topMargin = dp(3)
-        lp.bottomMargin = dp(3)
+        lp.topMargin = dp(4)
+        lp.bottomMargin = dp(4)
 
         if (item.kind == 0) {
             val tv = TextView(this).apply {
@@ -501,26 +640,20 @@ class MainActivity : Activity(), UiHook {
         }
 
         val out = item.kind == 2
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = if (out) {
-                roundBg(t.outB, 12, 12, 4, 12)
-            } else {
-                roundBg(t.inB, 12, 12, 12, 4)
-            }
-            setPadding(dp(10), dp(6), dp(10), dp(4))
+            background = if (out) roundBg(t.outB, 8, 8, 8, 8) else accentBg(t.acc, t.inB)
+            setPadding(dp(if (out) 12 else 15), dp(8), dp(12), dp(8))
         }
 
-        if (item.who.isNotEmpty()) {
+        if (!out && item.who.isNotEmpty()) {
             box.addView(TextView(this).apply {
                 text = item.who
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(
-                    if (out) t.outT
-                    else if (item.tag == GREEN) t.acc
-                    else t.warn
-                )
+                setTextColor(if (item.tag == GREEN) t.acc else t.warn)
                 maxWidth = maxW
             })
         }
@@ -532,27 +665,32 @@ class MainActivity : Activity(), UiHook {
             maxWidth = maxW
             setTextIsSelectable(true)
         })
+        col.addView(box)
 
-        box.addView(
+        val metaLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { gravity = if (out) Gravity.END else Gravity.START }
+        col.addView(
             TextView(this).apply {
                 text = formatStamp(item.ts) + (if (out) " ✓" else "")
                 textSize = 11f
-                gravity = Gravity.END
-                setTextColor(if (out) t.outT else t.tm)
-                alpha = if (out) 0.7f else 1f
+                setTextColor(t.tm)
+                setPadding(dp(4), dp(3), dp(4), 0)
             },
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            metaLp
         )
 
         lp.gravity = if (out) Gravity.END else Gravity.START
-        box.layoutParams = lp
-        return box
+        col.layoutParams = lp
+        return col
     }
 
     fun addBubble(item: ChatItem) {
+        if (item.kind == 0) {
+            showStatus(item)
+            return
+        }
         val stickBottom = item.kind == 2 || isNearBottom()
         chatBox.addView(bubbleView(item))
         while (chatBox.childCount > MAX_BUBBLES) {
@@ -563,10 +701,23 @@ class MainActivity : Activity(), UiHook {
         }
     }
 
+    private fun showStatus(item: ChatItem) {
+        statusTv.text = item.text
+        statusTv.setTextColor(if (item.tag == YEL) theme().warn else theme().sub)
+        mainHandler.removeCallbacks(restoreSub)
+        mainHandler.postDelayed(restoreSub, 5000L)
+    }
+
+    fun updateStatus() {
+        val n = synchronized(core.contacts) { core.contacts.size }
+        statusTv.text = I18n.meshStatus(core.lang, n)
+    }
+
     fun rebuildChat() {
         chatBox.removeAllViews()
         val snap = synchronized(core.items) { ArrayList(core.items) }
         for (item in snap) {
+            if (item.kind == 0) continue
             chatBox.addView(bubbleView(item))
         }
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
@@ -589,6 +740,17 @@ class MainActivity : Activity(), UiHook {
             textSize = 16f
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
+        }
+        avatarTv.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, o: Outline) {
+                o.setRoundRect(0, 0, v.width, v.height, dp(10).toFloat())
+            }
+        }
+        avatarTv.clipToOutline = true
+        avatarTv.setOnClickListener { pickPhoto() }
+        avatarTv.setOnLongClickListener {
+            removeAvatar()
+            true
         }
         headerBar.addView(avatarTv, LinearLayout.LayoutParams(dp(40), dp(40)))
 
@@ -622,6 +784,14 @@ class MainActivity : Activity(), UiHook {
         }
         headerBar.addView(menuTv)
         root.addView(headerBar)
+
+        statusTv = TextView(this).apply {
+            textSize = 12f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+        }
+        root.addView(statusTv)
 
         targetBar = FrameLayout(this).apply { setPadding(dp(12), dp(2), dp(12), dp(2)) }
         spin = Spinner(this)
@@ -694,6 +864,7 @@ class MainActivity : Activity(), UiHook {
     }
 
     fun applyTexts() {
+        updateStatus()
         val l = core.lang
         subTv.text = I18n.header(l)
         groupBadge.text = I18n.groupSummary(l, core.groupName, core.groupPass.isNotEmpty())
@@ -718,7 +889,8 @@ class MainActivity : Activity(), UiHook {
             plain(I18n.copyBtn(l)),
             "${I18n.menuTheme(l)}: ${theme().name}",
             "${I18n.menuLanguage(l)}: ${core.lang.label}",
-            plain(I18n.lockBtn(l, core.appLock))
+            plain(I18n.lockBtn(l, core.appLock)),
+            I18n.menuProfile(l)
         )
 
         dismissDialog()
@@ -735,7 +907,49 @@ class MainActivity : Activity(), UiHook {
                     3 -> themeDialog()
                     4 -> langDialog()
                     5 -> toggleLock()
+                    6 -> profileDialog()
                 }
+            }
+            .show()
+    }
+
+    fun profileDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val t = theme()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        ACCENTS.forEachIndexed { i, (_, c) ->
+            val dot = View(this).apply {
+                background = ovalBg(c).apply {
+                    if (i == core.accentIdx) setStroke(dp(3), t.hdt)
+                }
+                setOnClickListener {
+                    core.setAccent(i)
+                    dismissDialog()
+                    applyTheme()
+                }
+            }
+            val lp = LinearLayout.LayoutParams(dp(34), dp(34))
+            lp.setMargins(dp(4), dp(4), dp(4), dp(4))
+            row.addView(dot, lp)
+        }
+        box.addView(row)
+
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle(I18n.menuProfile(core.lang))
+            .setView(box)
+            .setPositiveButton("CHANGE PHOTO") { _, _ -> pickPhoto() }
+            .setNegativeButton("REMOVE PHOTO") { _, _ -> removeAvatar() }
+            .setNeutralButton("DEFAULT COLOR") { _, _ ->
+                core.setAccent(-1)
+                applyTheme()
             }
             .show()
     }
@@ -830,6 +1044,7 @@ class MainActivity : Activity(), UiHook {
     }
 
     fun refreshContacts() {
+        updateStatus()
         val t = theme()
         val p = spin.selectedItemPosition
         val names = synchronized(core.contacts) {
