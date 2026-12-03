@@ -22,6 +22,7 @@ import java.util.LinkedHashSet
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.KeyGenerator
+import javax.crypto.Mac
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -33,6 +34,8 @@ data class IdentityBundle(
 )
 
 object MeshCrypto {
+    private const val GROUP_PBKDF2_ITER = 100_000
+
     fun newKeys(): KeyPair =
         KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))
@@ -92,6 +95,56 @@ object MeshCrypto {
             null
         }
     }
+
+    // ---------- enkripsi grup ----------
+
+    // PBKDF2-HMAC-SHA256 manual (satu blok 32 byte), aman dipakai di Android API 23+.
+    private fun pbkdf2(pass: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(pass, "HmacSHA256"))
+        mac.update(salt)
+        mac.update(byteArrayOf(0, 0, 0, 1))
+        var u = mac.doFinal()
+        val out = u.copyOf()
+        for (i in 1 until iterations) {
+            u = mac.doFinal(u)
+            for (j in out.indices) {
+                out[j] = (out[j].toInt() xor u[j].toInt()).toByte()
+            }
+        }
+        return out
+    }
+
+    fun deriveGroupKey(name: String, pass: String): SecretKeySpec {
+        val salt = MessageDigest.getInstance("SHA-256")
+            .digest("meshchat-grp-v1:$name".toByteArray(Charsets.UTF_8))
+        val raw = pbkdf2(pass.toByteArray(Charsets.UTF_8), salt, GROUP_PBKDF2_ITER)
+        return SecretKeySpec(raw, "AES")
+    }
+
+    fun groupSeal(key: SecretKeySpec, room: String, text: String): String {
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        cipher.updateAAD(room.toByteArray(Charsets.UTF_8))
+        val ct = cipher.doFinal(text.toByteArray(Charsets.UTF_8))
+        return b64(iv + ct)
+    }
+
+    fun groupOpen(key: SecretKeySpec, room: String, blob: String): String? {
+        return try {
+            val raw = ub(blob)
+            if (raw.size < 12 + 16 + 1) return null
+            val iv = raw.copyOfRange(0, 12)
+            val ct = raw.copyOfRange(12, raw.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            cipher.updateAAD(room.toByteArray(Charsets.UTF_8))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
 }
 
 class Core private constructor(private val appCtx: Context) {
@@ -128,6 +181,18 @@ class Core private constructor(private val appCtx: Context) {
             }
             return true
         }
+    }
+
+    // Cache kunci grup supaya PBKDF2 (berat) tidak diulang untuk tiap pesan.
+    @Volatile
+    private var groupKeyCache: Triple<String, String, SecretKeySpec>? = null
+
+    private fun groupKeyFor(name: String, pass: String): SecretKeySpec {
+        val c = groupKeyCache
+        if (c != null && c.first == name && c.second == pass) return c.third
+        val k = MeshCrypto.deriveGroupKey(name, pass)
+        groupKeyCache = Triple(name, pass, k)
+        return k
     }
 
     @Volatile
@@ -295,8 +360,12 @@ class Core private constructor(private val appCtx: Context) {
         }
         groupName = clean
         groupPass = pass
+        groupKeyCache = null
         prefs.edit().putString("group_name", clean).apply()
         say("[ok] Grup: $clean", GREEN)
+        if (pass.isEmpty()) {
+            say("[!] Tanpa passphrase, pesan grup TIDAK terenkripsi", YEL)
+        }
         return true
     }
 
@@ -355,17 +424,18 @@ class Core private constructor(private val appCtx: Context) {
                 }
 
                 if (groupMode) {
-                    val roomTag = if (groupPass.isNotEmpty()) {
-                        val h = MessageDigest.getInstance("SHA-256")
-                            .digest("$groupName:$groupPass".toByteArray(Charsets.UTF_8))
-                        "$groupName#${fpShort(b64(h))}"
+                    val room = groupName
+                    val pass = groupPass
+                    val body = if (pass.isNotEmpty()) {
+                        "E:" + MeshCrypto.groupSeal(groupKeyFor(room, pass), room, text)
                     } else {
-                        groupName
+                        "P:" + b64(payload)
                     }
-                    val frame = "GRP|${b64(ident.pubDer)}|$roomTag|${b64(payload)}"
+                    val frame = "GRP|${b64(ident.pubDer)}|$room|$body"
                     putRelay(frame)
                     firstSeenGroup(frame)
-                    pushItem(ChatItem(kind = 2, who = roomTag, text = text, tag = GREEN))
+                    val who = if (pass.isNotEmpty()) "$room 🔒" else room
+                    pushItem(ChatItem(kind = 2, who = who, text = text, tag = GREEN))
                     return@Thread
                 }
 
@@ -399,6 +469,45 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    private fun handleGroupLine(line: String, p: List<String>) {
+        val senderKey = p[1]
+        val room = p[2]
+        val body = p[3]
+
+        val myRoom = groupName
+        val pass = groupPass
+        if (room != myRoom) return
+
+        val msgText: String
+        if (body.startsWith("E:")) {
+            if (pass.isEmpty()) return
+            val key = groupKeyFor(myRoom, pass)
+            msgText = MeshCrypto.groupOpen(key, room, body.substring(2)) ?: return
+        } else if (body.startsWith("P:")) {
+            if (pass.isNotEmpty()) return
+            val bytes = ub(body.substring(2))
+            if (bytes.isEmpty() || bytes.size > MAX_BYTES) return
+            msgText = String(bytes, Charsets.UTF_8)
+        } else {
+            return
+        }
+
+        if (msgText.isEmpty() || msgText.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return
+        if (!firstSeenGroup(line)) return
+
+        lastMsg = msgText
+        val isVer = synchronized(verified) { senderKey in verified }
+        val whoLabel = "${cleanName(room).ifEmpty { room }} • ${fpShort(senderKey)}"
+        pushItem(
+            ChatItem(
+                kind = 1,
+                who = whoLabel,
+                text = msgText,
+                tag = if (isVer) GREEN else YEL
+            )
+        )
+    }
+
     fun onWireLine(raw: String) {
         val line = raw.trim()
         if (line.isEmpty() || line.length > MAX_BYTES * 2) return
@@ -408,24 +517,8 @@ class Core private constructor(private val appCtx: Context) {
                 if (p.size == 3) learnContact(p[2], p[1])
             }
             "GRP" -> {
-                if (p.size == 4 && groupMode && firstSeenGroup(line)) {
-                    val senderKey = p[1]
-                    val room = p[2]
-                    val bodyBytes = ub(p[3])
-                    if (bodyBytes.isNotEmpty() && bodyBytes.size <= MAX_BYTES) {
-                        val msgText = String(bodyBytes, Charsets.UTF_8)
-                        lastMsg = msgText
-                        val isVer = synchronized(verified) { senderKey in verified }
-                        val whoLabel = "${cleanName(p[2]).ifEmpty { room }} • ${fpShort(senderKey)}"
-                        pushItem(
-                            ChatItem(
-                                kind = 1,
-                                who = whoLabel,
-                                text = msgText,
-                                tag = if (isVer) GREEN else YEL
-                            )
-                        )
-                    }
+                if (p.size == 4 && groupMode) {
+                    handleGroupLine(line, p)
                 }
             }
             else -> {
