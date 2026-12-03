@@ -116,6 +116,20 @@ class Core private constructor(private val appCtx: Context) {
     val verified = LinkedHashSet<String>()
     private val relayStore = LinkedHashMap<String, String>()
 
+    // Dedupe pesan grup: simpan hash frame GRP yang sudah pernah diproses.
+    private val seenGroup = LinkedHashSet<String>()
+
+    private fun firstSeenGroup(line: String): Boolean {
+        val id = b64(MessageDigest.getInstance("SHA-256").digest(line.toByteArray(Charsets.UTF_8)))
+        synchronized(seenGroup) {
+            if (!seenGroup.add(id)) return false
+            while (seenGroup.size > 512) {
+                seenGroup.remove(seenGroup.first())
+            }
+            return true
+        }
+    }
+
     @Volatile
     var lastMsg: String = ""
 
@@ -350,6 +364,7 @@ class Core private constructor(private val appCtx: Context) {
                     }
                     val frame = "GRP|${b64(ident.pubDer)}|$roomTag|${b64(payload)}"
                     putRelay(frame)
+                    firstSeenGroup(frame)
                     pushItem(ChatItem(kind = 2, who = roomTag, text = text, tag = GREEN))
                     return@Thread
                 }
@@ -393,7 +408,7 @@ class Core private constructor(private val appCtx: Context) {
                 if (p.size == 3) learnContact(p[2], p[1])
             }
             "GRP" -> {
-                if (p.size == 4 && groupMode) {
+                if (p.size == 4 && groupMode && firstSeenGroup(line)) {
                     val senderKey = p[1]
                     val room = p[2]
                     val bodyBytes = ub(p[3])
