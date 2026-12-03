@@ -672,18 +672,21 @@ class MainActivity : Activity(), UiHook {
             })
         }
 
-        // Lebar teks dihitung manual + kelonggaran, supaya huruf terakhir
-        // tidak turun baris dan terpotong.
+        // Lebar bubble dihitung Android (WRAP_CONTENT) sampai batas maxW,
+        // lalu teks turun baris otomatis tanpa batas jumlah baris.
         val msgTv = TextView(this).apply {
             text = item.text
             textSize = 15f
             setTextColor(if (out) t.outT else t.inT)
+            maxWidth = maxW
+            maxLines = Int.MAX_VALUE
+            ellipsize = null
+            setPadding(0, 0, dp(4), 0)
         }
-        val wantW = Math.ceil(msgTv.paint.measureText(item.text).toDouble()).toInt() + dp(4)
         box.addView(
             msgTv,
             LinearLayout.LayoutParams(
-                minOf(wantW, maxW),
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
