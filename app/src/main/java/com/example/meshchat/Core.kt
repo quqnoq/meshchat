@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import java.io.ByteArrayOutputStream
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -14,6 +15,7 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.SecureRandom
+import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
@@ -33,8 +35,12 @@ data class IdentityBundle(
     val bundle: ByteArray
 )
 
+// Hasil membuka pesan pribadi yang tanda tangannya sudah valid.
+class DirectMsg(val text: String, val senderDer: ByteArray)
+
 object MeshCrypto {
     private const val GROUP_PBKDF2_ITER = 100_000
+    private const val MSG_SIG_TAG = "meshchat-msg-v1"
 
     fun newKeys(): KeyPair =
         KeyPairGenerator.getInstance("EC").apply {
@@ -50,18 +56,67 @@ object MeshCrypto {
         return SecretKeySpec(digest, "AES")
     }
 
-    fun wrap(text: String, recipDer: ByteArray, ttl: Int = 6): String {
+    // ---------- helper blok berawalan panjang (2 byte) ----------
+
+    private fun putBlock(out: ByteArrayOutputStream, b: ByteArray) {
+        out.write((b.size shr 8) and 0xFF)
+        out.write(b.size and 0xFF)
+        out.write(b)
+    }
+
+    private fun readBlock(buf: ByteArray, pos: IntArray): ByteArray? {
+        if (pos[0] + 2 > buf.size) return null
+        val n = ((buf[pos[0]].toInt() and 0xFF) shl 8) or (buf[pos[0] + 1].toInt() and 0xFF)
+        pos[0] += 2
+        if (n < 0 || pos[0] + n > buf.size) return null
+        val r = buf.copyOfRange(pos[0], pos[0] + n)
+        pos[0] += n
+        return r
+    }
+
+    // Data yang ditandatangani: terikat ke ID paket, penerima, pengirim, dan isi pesan.
+    private fun sigInput(
+        id: ByteArray,
+        recipDer: ByteArray,
+        senderDer: ByteArray,
+        body: ByteArray
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        putBlock(out, MSG_SIG_TAG.toByteArray(Charsets.UTF_8))
+        putBlock(out, id)
+        putBlock(out, recipDer)
+        putBlock(out, senderDer)
+        putBlock(out, body)
+        return out.toByteArray()
+    }
+
+    fun wrap(
+        text: String,
+        recipDer: ByteArray,
+        senderPriv: PrivateKey,
+        senderPubDer: ByteArray,
+        ttl: Int = 6
+    ): String {
         val eph = newKeys()
         val rnd = SecureRandom()
         val iv = ByteArray(12).also { rnd.nextBytes(it) }
         val id = ByteArray(4).also { rnd.nextBytes(it) }
         val body = text.toByteArray(Charsets.UTF_8)
-        val padSizes = listOf(128, 512, 2048, 4096)
-        val size = padSizes.firstOrNull { it >= body.size + 2 } ?: MAX_BYTES
-        val pad = ByteArray(size)
-        pad[0] = ((body.size shr 8) and 0xFF).toByte()
-        pad[1] = (body.size and 0xFF).toByte()
-        body.copyInto(pad, 2, 0, minOf(body.size, size - 2))
+
+        val signer = Signature.getInstance("SHA256withECDSA")
+        signer.initSign(senderPriv)
+        signer.update(sigInput(id, recipDer, senderPubDer, body))
+        val sig = signer.sign()
+
+        val inner = ByteArrayOutputStream()
+        putBlock(inner, senderPubDer)
+        putBlock(inner, sig)
+        putBlock(inner, body)
+        val innerBytes = inner.toByteArray()
+
+        val padSizes = listOf(256, 512, 2048, 4096)
+        val size = padSizes.firstOrNull { it >= innerBytes.size } ?: innerBytes.size
+        val pad = innerBytes.copyOf(size)
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, deriveAes(eph.private, recipDer), GCMParameterSpec(128, iv))
@@ -75,22 +130,34 @@ object MeshCrypto {
         ).joinToString("|")
     }
 
-    fun open(line: String, priv: PrivateKey): String? {
+    fun open(line: String, priv: PrivateKey, myPubDer: ByteArray): DirectMsg? {
         return try {
             val p = line.split("|")
             if (p.size != 5) return null
+            val idBytes = ub(p[0])
             val ephPub = ub(p[2])
             val iv = ub(p[3])
             val ct = ub(p[4])
-            if (ephPub.isEmpty() || iv.size != 12 || ct.isEmpty()) return null
+            if (idBytes.isEmpty() || ephPub.isEmpty() || iv.size != 12 || ct.isEmpty()) return null
 
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, deriveAes(priv, ephPub), GCMParameterSpec(128, iv))
             val pt = cipher.doFinal(ct)
-            if (pt.size < 2) return null
-            val n = ((pt[0].toInt() and 0xFF) shl 8) or (pt[1].toInt() and 0xFF)
-            if (n < 0 || n + 2 > pt.size) return null
-            String(pt, 2, n, Charsets.UTF_8)
+
+            val pos = intArrayOf(0)
+            val senderDer = readBlock(pt, pos) ?: return null
+            val sig = readBlock(pt, pos) ?: return null
+            val body = readBlock(pt, pos) ?: return null
+            if (senderDer.isEmpty() || senderDer.size > 200) return null
+            if (sig.isEmpty() || sig.size > 100) return null
+
+            val senderPub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(senderDer))
+            val verifier = Signature.getInstance("SHA256withECDSA")
+            verifier.initVerify(senderPub)
+            verifier.update(sigInput(idBytes, myPubDer, senderDer, body))
+            if (!verifier.verify(sig)) return null
+
+            DirectMsg(String(body, Charsets.UTF_8), senderDer)
         } catch (_: Exception) {
             null
         }
@@ -169,19 +236,22 @@ class Core private constructor(private val appCtx: Context) {
     val verified = LinkedHashSet<String>()
     private val relayStore = LinkedHashMap<String, String>()
 
-    // Dedupe pesan grup: simpan hash frame GRP yang sudah pernah diproses.
+    // Dedupe: simpan hash pesan yang sudah pernah diproses (grup dan pribadi).
     private val seenGroup = LinkedHashSet<String>()
+    private val seenDirect = LinkedHashSet<String>()
 
-    private fun firstSeenGroup(line: String): Boolean {
-        val id = b64(MessageDigest.getInstance("SHA-256").digest(line.toByteArray(Charsets.UTF_8)))
-        synchronized(seenGroup) {
-            if (!seenGroup.add(id)) return false
-            while (seenGroup.size > 512) {
-                seenGroup.remove(seenGroup.first())
+    private fun firstSeenIn(set: LinkedHashSet<String>, text: String): Boolean {
+        val id = b64(MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)))
+        synchronized(set) {
+            if (!set.add(id)) return false
+            while (set.size > 512) {
+                set.remove(set.first())
             }
             return true
         }
     }
+
+    private fun firstSeenGroup(line: String): Boolean = firstSeenIn(seenGroup, line)
 
     // Cache kunci grup supaya PBKDF2 (berat) tidak diulang untuk tiap pesan.
     @Volatile
@@ -446,7 +516,7 @@ class Core private constructor(private val appCtx: Context) {
                     return@Thread
                 }
 
-                val wrapped = MeshCrypto.wrap(text, recipDer, ttl = 6)
+                val wrapped = MeshCrypto.wrap(text, recipDer, ident.priv, ident.pubDer, ttl = 6)
                 val pktId = wrapped.substringBefore("|")
                 putRelay(wrapped, pktId)
                 pushItem(ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN))
@@ -510,7 +580,7 @@ class Core private constructor(private val appCtx: Context) {
 
     fun onWireLine(raw: String) {
         val line = raw.trim()
-        if (line.isEmpty() || line.length > MAX_BYTES * 2) return
+        if (line.isEmpty() || line.length > MAX_BYTES * 2 + 1024) return
         val p = line.split("|")
         when (p[0]) {
             "PUB" -> {
@@ -541,19 +611,23 @@ class Core private constructor(private val appCtx: Context) {
                 }
                 if (!isNew) return
 
-                val plain = MeshCrypto.open(line, ident.priv)
-                if (plain != null) {
+                val opened = MeshCrypto.open(line, ident.priv, ident.pubDer)
+                if (opened != null) {
+                    // Paket ini untuk kita: jangan diteruskan lagi (TTL 0).
                     synchronized(relayStore) {
                         relayStore[pktId] = listOf(pktId, "0", p[2], p[3], p[4]).joinToString("|")
                     }
-                    lastMsg = plain
-                    val senderHint = fpShort(p[2])
+                    if (!firstSeenIn(seenDirect, "$pktId|${p[2]}|${p[3]}|${p[4]}")) return
+
+                    lastMsg = opened.text
+                    val senderKey = b64(opened.senderDer)
+                    val isVer = synchronized(verified) { senderKey in verified }
                     pushItem(
                         ChatItem(
                             kind = 1,
-                            who = senderHint,
-                            text = plain,
-                            tag = GREEN
+                            who = label(senderKey),
+                            text = opened.text,
+                            tag = if (isVer) GREEN else YEL
                         )
                     )
                 }
