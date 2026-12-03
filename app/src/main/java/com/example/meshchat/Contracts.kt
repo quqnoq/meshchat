@@ -84,7 +84,45 @@ val THEMES = listOf(
         outT = 0xFF0E2417.toInt(),
         warn = 0xFFB26A00.toInt(),
         light = true
+    ),
+    Theme(
+        name = "Mesh Dark",
+        bgc = 0xFF0C1110.toInt(),
+        hd = 0xFF121A18.toInt(),
+        hdt = 0xFFEAF4F0.toInt(),
+        sub = 0xFF7FA396.toInt(),
+        bar = 0xFF121A18.toInt(),
+        field = 0xFF1A2522.toInt(),
+        inT = 0xFFEAF4F0.toInt(),
+        tm = 0xFF6F8F83.toInt(),
+        acc = 0xFF4FD1A5.toInt(),
+        accT = 0xFF07120E.toInt(),
+        inB = 0xFF16201D.toInt(),
+        outB = 0xFF1F4A3B.toInt(),
+        outT = 0xFFF2FBF7.toInt(),
+        warn = 0xFFFFD866.toInt(),
+        light = false
     )
+)
+
+val ACCENTS = listOf(
+    "Hijau" to 0xFF4FD1A5.toInt(),
+    "Biru" to 0xFF6AA7FF.toInt(),
+    "Ungu" to 0xFFB794F6.toInt(),
+    "Oranye" to 0xFFFFA45C.toInt(),
+    "Pink" to 0xFFF472B6.toInt(),
+    "Merah" to 0xFFFF6B6B.toInt()
+)
+
+fun mixColor(a: Int, b: Int, t: Float): Int {
+    fun ch(s: Int) = (((a shr s) and 0xFF) * (1f - t) + ((b shr s) and 0xFF) * t).toInt()
+    return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+}
+
+fun Theme.withAccent(c: Int): Theme = copy(
+    acc = c,
+    accT = if (light) 0xFFFFFFFF.toInt() else 0xFF07120E.toInt(),
+    outB = mixColor(inB, c, if (light) 0.40f else 0.35f)
 )
 
 enum class Lang(val label: String) {
@@ -113,10 +151,24 @@ object I18n {
     }
 
     fun msgHint(l: Lang): String = when (l) {
-        Lang.ID -> "Tulis pesan..."
-        Lang.RU -> "Введите сообщение..."
-        Lang.DE -> "Nachricht eingeben..."
-        else -> "Type a message..."
+        Lang.ID -> "Pesan terenkripsi"
+        Lang.RU -> "Зашифрованное сообщение"
+        Lang.DE -> "Verschlüsselte Nachricht"
+        else -> "Encrypted message"
+    }
+
+    fun meshStatus(l: Lang, n: Int): String = when (l) {
+        Lang.ID -> "● Mesh aktif • $n kontak"
+        Lang.RU -> "● Mesh активен • контактов: $n"
+        Lang.DE -> "● Mesh aktiv • $n Kontakte"
+        else -> "● Mesh active • $n contacts"
+    }
+
+    fun menuProfile(l: Lang): String = when (l) {
+        Lang.ID -> "Foto & warna"
+        Lang.RU -> "Фото и цвет"
+        Lang.DE -> "Foto & Farbe"
+        else -> "Photo & color"
     }
 
     fun sendBtn(l: Lang): String = when (l) {
