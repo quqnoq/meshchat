@@ -34,6 +34,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.Window
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
@@ -107,6 +108,12 @@ class MainActivity : Activity(), UiHook {
         super.onCreate(s)
         // Hide the default title bar (the "MeshChat" text at the very top)
         requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+        // FIX 1: shrink the layout when the keyboard opens so the chat and
+        // the input box stay visible instead of being covered.
+        @Suppress("DEPRECATION")
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+
         core = Core.get(applicationContext)
         core.ui = this
 
@@ -756,6 +763,19 @@ class MainActivity : Activity(), UiHook {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         rootView = root
 
+        // FIX 4: Android 15+ (target SDK 35) forces edge-to-edge, so the system
+        // bars and the keyboard (IME) are no longer subtracted automatically.
+        // Pad the root by their insets so the input box is never covered.
+        if (Build.VERSION.SDK_INT >= 35) {
+            root.setOnApplyWindowInsetsListener { v, insets ->
+                val b = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.ime()
+                )
+                v.setPadding(b.left, b.top, b.right, b.bottom)
+                WindowInsets.CONSUMED
+            }
+        }
+
         headerBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -866,7 +886,11 @@ class MainActivity : Activity(), UiHook {
             maxLines = 4
             textSize = 15f
             filters = arrayOf(InputFilter.LengthFilter(MAX_MSG_LEN))
-            imeOptions = EditorInfo.IME_ACTION_SEND
+            // FIX 2: disable the fullscreen "extract mode" keyboard that
+            // covers the whole chat in landscape.
+            imeOptions = EditorInfo.IME_ACTION_SEND or
+                EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                EditorInfo.IME_FLAG_NO_FULLSCREEN
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE
