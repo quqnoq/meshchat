@@ -27,8 +27,8 @@ To send a message:
    public key and the KEM ciphertext. An attacker has to break both ECDH
    and ML-KEM to read the message.
 4. The inner payload holds the sender's public key, an ECDSA signature and
-   the text. The signature covers the packet ID, recipient key, sender key
-   and text, so a message cannot be redirected to another recipient or
+   the text. The signature covers the packet ID, recipient key, sender key,
+   text and time, so a message cannot be redirected to another recipient or
    forged by a relay.
 5. The payload is zero-padded to 256, 512, 2048 or 4096 bytes to hide the
    exact length.
@@ -84,17 +84,16 @@ shows a warning.
   quantum computer, which would allow forgery. Confidentiality stays
   protected by ML-KEM.
 - **First-contact trust.** Unverified contacts can be impersonated.
-- **Replay.** Duplicate detection uses small in-memory caches (512 and 256
-  entries) that reset when the app restarts. Messages carry no timestamp,
-  so an old captured packet can be shown again.
+- **Replay.** Messages carry a signed timestamp and are rejected if older than
+  12 hours or more than 10 minutes ahead. Inside that window, duplicate
+  detection uses in-memory caches that reset when the app restarts.
 - **TTL is not authenticated.** A relay can raise or lower it.
-- **Packet IDs are 32-bit, random and unauthenticated.** A node can reuse
-  an ID to make others discard a real packet.
 - **Flooding.** The relay queue holds 256 entries (oldest dropped first)
-  and there is no per-peer rate limit. Every received packet costs a
-  decryption attempt.
-- **Connection handling.** Peers are served one at a time, there is no read
-  timeout, and a line is size-checked only after it has been read.
+  and there is no per-peer rate limit. Every new packet costs a decryption
+  attempt.
+- **Connection handling.** At most 3 incoming connections are served at once,
+  each exchange is limited to 60 seconds and 1000 frames, and line length is
+  capped while reading.
 - **Bluetooth transport.** The app uses insecure RFCOMM sockets, so
   Bluetooth pairing gives no protection here. Any device in range can open
   a connection. All security comes from the app layer.
@@ -109,9 +108,9 @@ shows a warning.
 
 ## Hardening roadmap
 
-1. Connection limits: read timeouts, early size checks, per-peer rate limits.
-2. Authenticate TTL and use longer packet IDs.
-3. Replay protection that survives restarts (timestamps or counters).
+1. Per-peer rate limits.
+2. Authenticate TTL.
+3. Replay protection that survives restarts.
 4. Forward secrecy (for example one-time prekeys or a ratchet).
 5. Stronger group keys (random salt, per-member keys).
 6. Post-quantum signatures when practical.

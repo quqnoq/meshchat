@@ -554,6 +554,17 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    // A saved key that cannot be opened is about to be replaced. Keep a copy of the
+    // sealed data and tell the user, instead of changing the identity silently.
+    private fun backupLostKey(privName: String, sealed: String?, pubName: String, pub: String?) {
+        if (sealed.isNullOrEmpty()) return
+        prefs.edit()
+            .putString("${privName}_backup", sealed)
+            .putString("${pubName}_backup", pub)
+            .apply()
+        say("[!] Saved key could not be opened. A new key was created: verify your contacts again", YEL)
+    }
+
     private fun loadOrCreateIdentity(): IdentityBundle {
         // ----- EC key (identity + signatures) -----
         val sealedPriv = prefs.getString("sealed_priv", null)
@@ -569,6 +580,7 @@ class Core private constructor(private val appCtx: Context) {
         val finalPriv: ByteArray
         val finalPub: ByteArray
         if (privBytes == null || pubBytes == null || pubBytes.isEmpty()) {
+            backupLostKey("sealed_priv", sealedPriv, "pub_der", pubStr)
             val kp = MeshCrypto.newKeys()
             finalPriv = kp.private.encoded ?: error("Failed to encode EC private key")
             finalPub = kp.public.encoded ?: error("Failed to encode EC public key")
@@ -595,6 +607,7 @@ class Core private constructor(private val appCtx: Context) {
         val kemPriv: MLKEMPrivateKeyParameters
         val kemPub: ByteArray
         if (kemPrivBytes == null || kemPubBytes == null || kemPubBytes.size != MeshCrypto.KEM_PUB_LEN) {
+            backupLostKey("sealed_kem_priv", sealedKem, "kem_pub", kemPubStr)
             val (kPriv, kPub) = MeshCrypto.newKemKeys()
             kemPriv = kPriv
             kemPub = kPub.encoded
