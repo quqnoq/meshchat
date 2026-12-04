@@ -60,7 +60,7 @@ object MeshCrypto {
     private const val MAX_AGE_MS = 12L * 60 * 60 * 1000
     private const val MAX_FUTURE_MS = 10L * 60 * 1000
     private const val PUB_SIG_TAG = "meshchat-pub-v1"
-    private const val GRP_SIG_TAG = "meshchat-grp-v1"
+    private const val GRP_SIG_TAG = "meshchat-grp-v2"
 
     // ML-KEM-768 sizes (FIPS 203).
     const val KEM_PUB_LEN = 1184
@@ -100,13 +100,20 @@ object MeshCrypto {
         return out.toByteArray()
     }
 
-    private fun grpSigInput(senderDer: ByteArray, room: String, body: String): ByteArray {
+    private fun grpSigInput(senderDer: ByteArray, room: String, body: String, ts: Long): ByteArray {
         val out = ByteArrayOutputStream()
         putBlock(out, GRP_SIG_TAG.toByteArray(Charsets.UTF_8))
         putBlock(out, senderDer)
         putBlock(out, room.toByteArray(Charsets.UTF_8))
         putBlock(out, body.toByteArray(Charsets.UTF_8))
+        putBlock(out, longToBytes(ts))
         return out.toByteArray()
+    }
+
+    // True if a (signed) timestamp is inside the accepted window.
+    fun timestampFresh(ts: Long): Boolean {
+        val now = System.currentTimeMillis()
+        return ts <= now + MAX_FUTURE_MS && ts >= now - MAX_AGE_MS
     }
 
     private fun signData(priv: PrivateKey, data: ByteArray): ByteArray {
@@ -133,11 +140,11 @@ object MeshCrypto {
     fun verifyPub(name: String, ecDer: ByteArray, kemPub: ByteArray, sig: ByteArray): Boolean =
         verifyData(ecDer, pubSigInput(name, ecDer, kemPub), sig)
 
-    fun signGroup(priv: PrivateKey, senderDer: ByteArray, room: String, body: String): ByteArray =
-        signData(priv, grpSigInput(senderDer, room, body))
+    fun signGroup(priv: PrivateKey, senderDer: ByteArray, room: String, body: String, ts: Long): ByteArray =
+        signData(priv, grpSigInput(senderDer, room, body, ts))
 
-    fun verifyGroup(senderDer: ByteArray, room: String, body: String, sig: ByteArray): Boolean =
-        verifyData(senderDer, grpSigInput(senderDer, room, body), sig)
+    fun verifyGroup(senderDer: ByteArray, room: String, body: String, ts: Long, sig: ByteArray): Boolean =
+        verifyData(senderDer, grpSigInput(senderDer, room, body, ts), sig)
 
     // ---------- hybrid key derivation ----------
 
@@ -413,7 +420,7 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
-    private fun firstSeenGroup(line: String): Boolean = firstSeenIn(seenGroup, line)
+    private fun firstSeenGroup(line: String): Boolean = firstSeenIn(seenGroup, line, DIRECT_SEEN_MAX)
 
     // Cache the group key so the expensive PBKDF2 is not repeated for every message.
     @Volatile
@@ -757,8 +764,9 @@ class Core private constructor(private val appCtx: Context) {
                     } else {
                         "P:" + b64(payload)
                     }
-                    val sig = MeshCrypto.signGroup(ident.priv, ident.pubDer, room, body)
-                    val frame = "GRP|${b64(ident.pubDer)}|$room|$body|${b64(sig)}"
+                    val ts = System.currentTimeMillis()
+                    val sig = MeshCrypto.signGroup(ident.priv, ident.pubDer, room, body, ts)
+                    val frame = "GRP|${b64(ident.pubDer)}|$room|$ts|$body|${b64(sig)}"
                     putRelay(frame)
                     firstSeenGroup(frame)
                     val who = if (pass.isNotEmpty()) "$room 🔒" else room
@@ -810,11 +818,12 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
-    // GRP|ecKey|room|body|signature
+    // GRP|ecKey|room|timestamp|body|signature
     private fun handleGroupLine(line: String, p: List<String>) {
         val senderKey = p[1]
         val room = p[2]
-        val body = p[3]
+        val ts = p[3].toLongOrNull() ?: return
+        val body = p[4]
 
         val myRoom = groupName
         val pass = groupPass
@@ -823,9 +832,11 @@ class Core private constructor(private val appCtx: Context) {
         // The sender must prove possession of the EC key they claim.
         val senderDer = ub(senderKey)
         if (senderDer.isEmpty() || senderDer.size > 200) return
-        val gsig = ub(p[4])
+        val gsig = ub(p[5])
         if (gsig.isEmpty() || gsig.size > 100) return
-        if (!MeshCrypto.verifyGroup(senderDer, room, body, gsig)) return
+        // Cheap freshness check first; the timestamp is also covered by the signature.
+        if (!MeshCrypto.timestampFresh(ts)) return
+        if (!MeshCrypto.verifyGroup(senderDer, room, body, ts, gsig)) return
 
         val msgText: String
         if (body.startsWith("E:")) {
@@ -867,8 +878,8 @@ class Core private constructor(private val appCtx: Context) {
                 if (p.size == 5) learnContact(p[2], p[1], p[3], p[4])
             }
             "GRP" -> {
-                // GRP|ecKey|room|body|signature
-                if (p.size == 5 && groupMode) {
+                // GRP|ecKey|room|timestamp|body|signature
+                if (p.size == 6 && groupMode) {
                     handleGroupLine(line, p)
                 }
             }
@@ -1064,7 +1075,13 @@ class Core private constructor(private val appCtx: Context) {
                 val relaySnap = synchronized(relayStore) { relayStore.values.toList() }
                 for (rawLine in relaySnap) {
                     val parts = rawLine.split("|")
-                    if (parts.size == 6) {
+                    if (parts[0] == "GRP") {
+                        // Do not forward group frames that are already outside the time window.
+                        val gts = parts.getOrNull(3)?.toLongOrNull()
+                        if (parts.size == 6 && gts != null && MeshCrypto.timestampFresh(gts)) {
+                            writer.write("$rawLine\n")
+                        }
+                    } else if (parts.size == 6) {
                         val ttl = parts[1].toIntOrNull() ?: 0
                         if (ttl > 0) {
                             val nextLine = listOf(
@@ -1077,8 +1094,6 @@ class Core private constructor(private val appCtx: Context) {
                             ).joinToString("|")
                             writer.write("$nextLine\n")
                         }
-                    } else if (parts.size == 5 && parts[0] == "GRP") {
-                        writer.write("$rawLine\n")
                     }
                 }
                 writer.write("END\n")
