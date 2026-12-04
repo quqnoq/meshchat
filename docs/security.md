@@ -1,43 +1,121 @@
 # Security
 
-> **Status: experimental, not audited.**
+> **Status: experimental, not independently audited.**
+> This page describes what `Core.kt` does today.
 
-## Cryptography
+## Cryptography overview
 
 | Purpose | Primitive |
 |---|---|
-| Key agreement | ECDH |
-| Message encryption + integrity | AES-256-GCM |
+| Identity and signatures | ECDSA, P-256, SHA-256 |
+| Classical key agreement | ECDH, P-256 |
+| Post-quantum key agreement | ML-KEM-768 (FIPS 203), BouncyCastle |
+| Key derivation (direct messages) | HMAC-SHA256 extract-and-expand over both secrets |
+| Message encryption | AES-256-GCM, random 96-bit IV |
+| Group key from passphrase | PBKDF2-HMAC-SHA256, 100,000 iterations |
+| Private key storage | Sealed with an AES-256-GCM key in Android Keystore |
 
-<!-- TODO: document the curve, the key derivation function (KDF), nonce/IV
-     handling and message format exactly as implemented in Core.kt. -->
+## Direct messages
 
-## What it aims to protect
+Every device has a long-term EC identity key and a long-term ML-KEM key.
+To send a message:
 
-- **Confidentiality** of message content from anyone listening to the
-  Bluetooth link.
-- **Integrity** of messages: AES-GCM detects tampering with ciphertext.
+1. A fresh ephemeral EC key pair is made for this message and used for ECDH
+   with the recipient's EC public key.
+2. ML-KEM encapsulates a second secret to the recipient's ML-KEM public key.
+3. The AES key is derived from **both** secrets, bound to the ephemeral
+   public key and the KEM ciphertext. An attacker has to break both ECDH
+   and ML-KEM to read the message.
+4. The inner payload holds the sender's public key, an ECDSA signature and
+   the text. The signature covers the packet ID, recipient key, sender key
+   and text, so a message cannot be redirected to another recipient or
+   forged by a relay.
+5. The payload is zero-padded to 256, 512, 2048 or 4096 bytes to hide the
+   exact length.
+6. The result is encrypted with AES-256-GCM.
 
-## What it does NOT protect (yet)
+Wire format: `id|ttl|ephPub|kemCt|iv|ct` (base64 fields). Nothing in a packet
+names the sender or the recipient. The sender is inside the ciphertext, and
+every device simply tries to decrypt every packet it sees.
 
-- **Man-in-the-middle at first contact.** ECDH alone does not prove who you
-  are talking to. Contacts must be verified by comparing key fingerprints
-  out of band (in person or over another trusted channel).
-- **Metadata.** Bluetooth addresses and the fact that two devices
-  communicate are not hidden.
-- **Malicious relay nodes.** A relaying device could drop, delay or replay
-  messages.
-- **A compromised phone.** Malware or a rooted device can read messages
-  after decryption.
-- **Forward secrecy** is only provided if session keys are ephemeral and
-  rotated. <!-- TODO: state whether this holds in the current version. -->
+## Contacts and verification
+
+Devices announce themselves with a `PUB` frame: name, EC public key, ML-KEM
+public key and an ECDSA signature over all three. A contact is accepted only
+if the signature is valid, so nobody can attach someone else's key to a name.
+
+This proves that the sender holds the key. It does **not** prove who the
+person is. Names are self-chosen, so an unverified contact can pretend to be
+anyone. Compare fingerprints in person or over another trusted channel and
+mark the contact as verified (shown with a check mark).
+
+## Group chat
+
+A room key is derived from room name and passphrase with PBKDF2. Messages
+are encrypted with AES-256-GCM, with the room name as authenticated data,
+and signed with the sender's EC key.
+
+If no passphrase is set, group messages are sent **unencrypted**. The app
+shows a warning.
+
+## Storage
+
+- Private keys are encrypted with a Keystore-held AES key before they are
+  saved. The Keystore key is not tied to user authentication.
+- Chat history and the relay queue are kept in memory only (history keeps
+  the last 400 items) and are lost when the app is closed.
+- The manifest sets `allowBackup=false`.
+
+## What it protects
+
+- **Confidentiality** of direct messages against eavesdroppers and relays,
+  including against future quantum computers (ML-KEM).
+- **Integrity and authenticity**: tampering is detected and relays cannot
+  forge messages.
+- **Sender and recipient privacy from relays** for direct messages.
+- **Message length**, partly, through padding.
+
+## Known limitations
+
+- **No forward secrecy.** Messages are encrypted to the recipient's
+  long-term keys. If those keys are extracted from a phone, recorded
+  traffic can be decrypted.
+- **Signatures are not post-quantum.** ECDSA could be broken by a future
+  quantum computer, which would allow forgery. Confidentiality stays
+  protected by ML-KEM.
+- **First-contact trust.** Unverified contacts can be impersonated.
+- **Replay.** Duplicate detection uses small in-memory caches (512 and 256
+  entries) that reset when the app restarts. Messages carry no timestamp,
+  so an old captured packet can be shown again.
+- **TTL is not authenticated.** A relay can raise or lower it.
+- **Packet IDs are 32-bit, random and unauthenticated.** A node can reuse
+  an ID to make others discard a real packet.
+- **Flooding.** The relay queue holds 256 entries (oldest dropped first)
+  and there is no per-peer rate limit. Every received packet costs a
+  decryption attempt.
+- **Connection handling.** Peers are served one at a time, there is no read
+  timeout, and a line is size-checked only after it has been read.
+- **Bluetooth transport.** The app uses insecure RFCOMM sockets, so
+  Bluetooth pairing gives no protection here. Any device in range can open
+  a connection. All security comes from the app layer.
+- **Metadata.** The device's Bluetooth name, public keys and the contact
+  list are sent in the clear to every connected peer (contacts are passed
+  on). Group frames reveal the room name and the sender's public key.
+- **Group passphrases.** The PBKDF2 salt comes from the room name, so weak
+  passphrases can be guessed offline from captured traffic. Everyone with
+  the passphrase can read everything, and members cannot be removed.
+- **Compromised phone.** Malware or a rooted device can read messages and
+  keys.
 
 ## Hardening roadmap
 
-1. Relay limits and validation (hop count, size, rate, duplicate detection).
-2. Sender signatures so messages cannot be forged by relays.
-3. Key fingerprints and contact verification.
-4. Independent review of the crypto code.
+1. Connection limits: read timeouts, early size checks, per-peer rate limits.
+2. Authenticate TTL and use longer packet IDs.
+3. Replay protection that survives restarts (timestamps or counters).
+4. Forward secrecy (for example one-time prekeys or a ratchet).
+5. Stronger group keys (random salt, per-member keys).
+6. Post-quantum signatures when practical.
+7. Independent review of the crypto code.
 
 ## Reporting vulnerabilities
 
