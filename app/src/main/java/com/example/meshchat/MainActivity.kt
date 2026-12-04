@@ -105,7 +105,7 @@ class MainActivity : Activity(), UiHook {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
-        // Sembunyikan bar judul bawaan (tulisan "MeshChat" paling atas)
+        // Hide the default title bar (the "MeshChat" text at the very top)
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         core = Core.get(applicationContext)
         core.ui = this
@@ -357,8 +357,8 @@ class MainActivity : Activity(), UiHook {
         }
     }
 
-    // Android 12+ butuh BLUETOOTH_CONNECT dan BLUETOOTH_SCAN
-    // (cancelDiscovery() memerlukan BLUETOOTH_SCAN).
+    // Android 12+ needs BLUETOOTH_CONNECT and BLUETOOTH_SCAN
+    // (cancelDiscovery() requires BLUETOOTH_SCAN).
     fun missingPerms(): List<String> {
         val l = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 31) {
@@ -614,8 +614,8 @@ class MainActivity : Activity(), UiHook {
         return diff <= dp(NEAR_BOTTOM_DP)
     }
 
-    // Scroll ke bawah tanpa memindahkan fokus dari kotak ketik
-    // (fullScroll(FOCUS_DOWN) ikut memindahkan fokus ke view lain).
+    // Scroll to the bottom without moving focus away from the input box
+    // (fullScroll(FOCUS_DOWN) would also move focus to another view).
     private fun scrollToBottom() {
         scroll.post { scroll.scrollTo(0, chatBox.bottom) }
     }
@@ -674,8 +674,8 @@ class MainActivity : Activity(), UiHook {
             })
         }
 
-        // Lebar bubble dihitung Android (WRAP_CONTENT) sampai batas maxW,
-        // lalu teks turun baris otomatis tanpa batas jumlah baris.
+        // Android sizes the bubble (WRAP_CONTENT) up to maxW,
+        // then wraps the text with no limit on the number of lines.
         val msgTv = TextView(this).apply {
             text = item.text
             textSize = 15f
@@ -785,16 +785,16 @@ class MainActivity : Activity(), UiHook {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(8), 0)
         }
-        // Logo jaring menggantikan tulisan "MeshChat".
-        // Dicari lewat nama saat aplikasi jalan, jadi build tidak gagal
-        // kalau file mesh_logo_96.png belum ada di res/drawable.
+        // The mesh logo replaces the "MeshChat" text.
+        // It is looked up by name at runtime, so the build does not fail
+        // if mesh_logo_96.png is missing from res/drawable.
         val logoRes = resources.getIdentifier("mesh_logo_96", "drawable", packageName)
         logoIv = ImageView(this).apply {
             if (logoRes != 0) setImageResource(logoRes)
             scaleType = ImageView.ScaleType.FIT_START
             visibility = if (logoRes != 0) View.VISIBLE else View.GONE
         }
-        // Cadangan: tampil hanya kalau logo tidak ditemukan
+        // Fallback: shown only if the logo is not found
         titleTv = TextView(this).apply {
             text = "MeshChat"
             textSize = 17f
