@@ -48,8 +48,17 @@ data class IdentityBundle(
 class DirectMsg(val text: String, val senderDer: ByteArray)
 
 object MeshCrypto {
-    private const val GROUP_PBKDF2_ITER = 100_000
-    private const val MSG_SIG_TAG = "meshchat-msg-v1"
+    // OWASP's current recommendation for PBKDF2-HMAC-SHA256 is 600,000 iterations.
+    // The first key derivation for a room can take a few seconds on slow phones.
+    private const val GROUP_PBKDF2_ITER = 600_000
+    private const val MSG_SIG_TAG = "meshchat-msg-v2"
+
+    // Direct packet ID length (bytes) and the accepted age window for direct
+    // messages. The timestamp is signed, so a recorded packet cannot be replayed
+    // outside this window; inside it, the dedupe cache rejects repeats.
+    const val PKT_ID_LEN = 8
+    private const val MAX_AGE_MS = 12L * 60 * 60 * 1000
+    private const val MAX_FUTURE_MS = 10L * 60 * 1000
     private const val PUB_SIG_TAG = "meshchat-pub-v1"
     private const val GRP_SIG_TAG = "meshchat-grp-v1"
 
@@ -177,12 +186,22 @@ object MeshCrypto {
         return r
     }
 
-    // Signed data: bound to the packet ID, recipient, sender and message body.
+    private fun longToBytes(v: Long): ByteArray =
+        ByteArray(8) { i -> (v shr (56 - 8 * i)).toByte() }
+
+    private fun bytesToLong(b: ByteArray): Long {
+        var v = 0L
+        for (x in b) v = (v shl 8) or (x.toLong() and 0xFF)
+        return v
+    }
+
+    // Signed data: bound to the packet ID, recipient, sender, message body and time.
     private fun sigInput(
         id: ByteArray,
         recipDer: ByteArray,
         senderDer: ByteArray,
-        body: ByteArray
+        body: ByteArray,
+        ts: ByteArray
     ): ByteArray {
         val out = ByteArrayOutputStream()
         putBlock(out, MSG_SIG_TAG.toByteArray(Charsets.UTF_8))
@@ -190,6 +209,7 @@ object MeshCrypto {
         putBlock(out, recipDer)
         putBlock(out, senderDer)
         putBlock(out, body)
+        putBlock(out, ts)
         return out.toByteArray()
     }
 
@@ -205,18 +225,20 @@ object MeshCrypto {
         val eph = newKeys()
         val rnd = SecureRandom()
         val iv = ByteArray(12).also { rnd.nextBytes(it) }
-        val id = ByteArray(4).also { rnd.nextBytes(it) }
+        val id = ByteArray(PKT_ID_LEN).also { rnd.nextBytes(it) }
         val body = text.toByteArray(Charsets.UTF_8)
+        val tsBytes = longToBytes(System.currentTimeMillis())
 
         val signer = Signature.getInstance("SHA256withECDSA")
         signer.initSign(senderPriv)
-        signer.update(sigInput(id, recipDer, senderPubDer, body))
+        signer.update(sigInput(id, recipDer, senderPubDer, body, tsBytes))
         val sig = signer.sign()
 
         val inner = ByteArrayOutputStream()
         putBlock(inner, senderPubDer)
         putBlock(inner, sig)
         putBlock(inner, body)
+        putBlock(inner, tsBytes)
         val innerBytes = inner.toByteArray()
 
         val padSizes = listOf(256, 512, 2048, 4096)
@@ -256,7 +278,7 @@ object MeshCrypto {
             val kemCt = ub(p[3])
             val iv = ub(p[4])
             val ct = ub(p[5])
-            if (idBytes.isEmpty() || ephPub.isEmpty() || kemCt.size != KEM_CT_LEN ||
+            if (idBytes.size != PKT_ID_LEN || ephPub.isEmpty() || kemCt.size != KEM_CT_LEN ||
                 iv.size != 12 || ct.isEmpty()
             ) return null
 
@@ -272,14 +294,21 @@ object MeshCrypto {
             val senderDer = readBlock(pt, pos) ?: return null
             val sig = readBlock(pt, pos) ?: return null
             val body = readBlock(pt, pos) ?: return null
+            val tsBytes = readBlock(pt, pos) ?: return null
+            if (tsBytes.size != 8) return null
             if (senderDer.isEmpty() || senderDer.size > 200) return null
             if (sig.isEmpty() || sig.size > 100) return null
 
             val senderPub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(senderDer))
             val verifier = Signature.getInstance("SHA256withECDSA")
             verifier.initVerify(senderPub)
-            verifier.update(sigInput(idBytes, myPubDer, senderDer, body))
+            verifier.update(sigInput(idBytes, myPubDer, senderDer, body, tsBytes))
             if (!verifier.verify(sig)) return null
+
+            // The timestamp is authenticated by the signature: reject stale or future packets.
+            val ts = bytesToLong(tsBytes)
+            val now = System.currentTimeMillis()
+            if (ts > now + MAX_FUTURE_MS || ts < now - MAX_AGE_MS) return null
 
             DirectMsg(String(body, Charsets.UTF_8), senderDer)
         } catch (_: Exception) {
@@ -308,7 +337,7 @@ object MeshCrypto {
 
     fun deriveGroupKey(name: String, pass: String): SecretKeySpec {
         val salt = MessageDigest.getInstance("SHA-256")
-            .digest("meshchat-grp-v1:$name".toByteArray(Charsets.UTF_8))
+            .digest("meshchat-grp-v2:$name".toByteArray(Charsets.UTF_8))
         val raw = pbkdf2(pass.toByteArray(Charsets.UTF_8), salt, GROUP_PBKDF2_ITER)
         return SecretKeySpec(raw, "AES")
     }
@@ -366,15 +395,18 @@ class Core private constructor(private val appCtx: Context) {
     val verified = LinkedHashSet<String>()
     private val relayStore = LinkedHashMap<String, String>()
 
+    // Limits concurrent incoming Bluetooth connections.
+    private val connSlots = java.util.concurrent.Semaphore(MAX_CONNS)
+
     // Dedupe: store hashes of messages already processed (group and direct).
     private val seenGroup = LinkedHashSet<String>()
     private val seenDirect = LinkedHashSet<String>()
 
-    private fun firstSeenIn(set: LinkedHashSet<String>, text: String): Boolean {
+    private fun firstSeenIn(set: LinkedHashSet<String>, text: String, limit: Int = 512): Boolean {
         val id = b64(MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)))
         synchronized(set) {
             if (!set.add(id)) return false
-            while (set.size > 512) {
+            while (set.size > limit) {
                 set.remove(set.first())
             }
             return true
@@ -595,10 +627,16 @@ class Core private constructor(private val appCtx: Context) {
             .trim()
             .take(32)
 
+    // Names are self-asserted by the sender, so unverified contacts also show their
+    // key fingerprint. Only a verified contact (✓) can be trusted by name.
     fun label(key: String): String {
-        val nm = synchronized(contacts) { contacts[key] } ?: fpShort(key)
-        val mark = if (synchronized(verified) { key in verified }) " ✓" else ""
-        return "$nm$mark"
+        val name = synchronized(contacts) { contacts[key] }
+        val ok = synchronized(verified) { key in verified }
+        return when {
+            ok -> "${name ?: fpShort(key)} ✓"
+            name == null -> fpShort(key)
+            else -> "$name [${fpShort(key)}]"
+        }
     }
 
     fun updateGroupMode(enabled: Boolean) {
@@ -670,6 +708,15 @@ class Core private constructor(private val appCtx: Context) {
 
         val name = rawName
         val changed = synchronized(contacts) {
+            // Bounded contact list: when full, evict the oldest unverified contact.
+            // Verified contacts are never evicted; if none can be evicted, drop the new one.
+            if (!contacts.containsKey(cleanKey) && contacts.size >= MAX_CONTACTS) {
+                val victim = contacts.keys.firstOrNull { k -> synchronized(verified) { k !in verified } }
+                    ?: return@synchronized false
+                contacts.remove(victim)
+                kemKeys.remove(victim)
+                pubSigs.remove(victim)
+            }
             val prevName = contacts[cleanKey]
             val prevKem = kemKeys[cleanKey]
             val prevSig = pubSigs[cleanKey]
@@ -733,8 +780,7 @@ class Core private constructor(private val appCtx: Context) {
                 }
 
                 val wrapped = MeshCrypto.wrap(text, recipDer, recipKem, ident.priv, ident.pubDer, ttl = 6)
-                val pktId = wrapped.substringBefore("|")
-                putRelay(wrapped, pktId)
+                putRelay(wrapped, relayKey(wrapped))
                 pushItem(ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN))
             } catch (e: Exception) {
                 say("[!] Send failed: ${e.message}", YEL)
@@ -742,6 +788,15 @@ class Core private constructor(private val appCtx: Context) {
                 onDone()
             }
         }.start()
+    }
+
+    // Dedupe key for direct packets: everything except the TTL. A forged packet that
+    // reuses a real packet's ID therefore cannot block the real one.
+    private fun relayKey(line: String): String? {
+        val p = line.split("|")
+        if (p.size != 6) return null
+        val joined = "${p[0]}|${p[2]}|${p[3]}|${p[4]}|${p[5]}"
+        return b64(MessageDigest.getInstance("SHA-256").digest(joined.toByteArray(Charsets.UTF_8)))
     }
 
     private fun putRelay(line: String, customId: String? = null) {
@@ -823,12 +878,13 @@ class Core private constructor(private val appCtx: Context) {
                 val pktId = p[0]
                 val ttl = p[1].toIntOrNull() ?: return
                 if (ttl < 0 || ttl > 16) return
+                val rk = relayKey(line) ?: return
 
                 val isNew = synchronized(relayStore) {
-                    if (relayStore.containsKey(pktId)) {
+                    if (relayStore.containsKey(rk)) {
                         false
                     } else {
-                        relayStore[pktId] = line
+                        relayStore[rk] = line
                         while (relayStore.size > 256) {
                             val firstKey = relayStore.keys.firstOrNull() ?: break
                             relayStore.remove(firstKey)
@@ -842,9 +898,9 @@ class Core private constructor(private val appCtx: Context) {
                 if (opened != null) {
                     // This packet is for us: do not forward it again (TTL 0).
                     synchronized(relayStore) {
-                        relayStore[pktId] = listOf(pktId, "0", p[2], p[3], p[4], p[5]).joinToString("|")
+                        relayStore[rk] = listOf(pktId, "0", p[2], p[3], p[4], p[5]).joinToString("|")
                     }
-                    if (!firstSeenIn(seenDirect, "$pktId|${p[2]}|${p[3]}|${p[4]}|${p[5]}")) return
+                    if (!firstSeenIn(seenDirect, rk, DIRECT_SEEN_MAX)) return
 
                     lastMsg = opened.text
                     val senderKey = b64(opened.senderDer)
@@ -887,7 +943,19 @@ class Core private constructor(private val appCtx: Context) {
                 while (!stopRequested) {
                     try {
                         val sock = server.accept()
-                        exchange(sock, isClient = false)
+                        if (!connSlots.tryAcquire()) {
+                            try { sock.close() } catch (_: Exception) {}
+                            continue
+                        }
+                        // One thread per connection, so a stalled peer cannot block the server.
+                        Thread {
+                            try {
+                                exchange(sock, isClient = false)
+                            } catch (_: Exception) {
+                            } finally {
+                                connSlots.release()
+                            }
+                        }.start()
                     } catch (_: Exception) {
                         if (stopRequested) break
                     }
@@ -933,7 +1001,38 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    // Reads one line with a hard length limit (BufferedReader.readLine has none).
+    private fun readBoundedLine(r: java.io.BufferedReader, max: Int): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val c = r.read()
+            if (c < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (c == '\n'.code) return sb.toString()
+            if (c != '\r'.code) sb.append(c.toChar())
+            if (sb.length > max) throw java.io.IOException("line too long")
+        }
+    }
+
     private fun exchange(socket: BluetoothSocket, isClient: Boolean) {
+        // Bluetooth sockets have no read timeout, so a watchdog closes the socket when
+        // the exchange takes too long (stalled or slow-drip peer).
+        val watchdog = Thread {
+            try {
+                Thread.sleep(EXCHANGE_TIMEOUT_MS)
+                try { socket.close() } catch (_: Exception) {}
+            } catch (_: InterruptedException) {
+            }
+        }
+        watchdog.isDaemon = true
+        watchdog.start()
+        try {
+            exchangeInner(socket, isClient)
+        } finally {
+            watchdog.interrupt()
+        }
+    }
+
+    private fun exchangeInner(socket: BluetoothSocket, isClient: Boolean) {
         socket.use { sock ->
             val writer = sock.outputStream.bufferedWriter(Charsets.UTF_8)
             val reader = sock.inputStream.bufferedReader(Charsets.UTF_8)
@@ -987,10 +1086,16 @@ class Core private constructor(private val appCtx: Context) {
             }
 
             fun pullFrames() {
-                while (true) {
-                    val line = reader.readLine() ?: break
+                var frames = 0
+                while (frames < MAX_FRAMES) {
+                    val line = readBoundedLine(reader, MAX_LINE_CHARS) ?: break
                     if (line == "END") break
-                    onWireLine(line)
+                    frames++
+                    // One malformed line must not abort the whole exchange.
+                    try {
+                        onWireLine(line)
+                    } catch (_: Exception) {
+                    }
                 }
             }
 
@@ -1005,6 +1110,14 @@ class Core private constructor(private val appCtx: Context) {
     }
 
     companion object {
+        // Safety limits (see the comments where they are used).
+        private const val MAX_CONTACTS = 500
+        private const val MAX_CONNS = 3
+        private const val EXCHANGE_TIMEOUT_MS = 60_000L
+        private const val MAX_LINE_CHARS = 16 * 1024
+        private const val MAX_FRAMES = 1000
+        private const val DIRECT_SEEN_MAX = 2048
+
         @Volatile
         private var instance: Core? = null
 
