@@ -44,7 +44,7 @@ data class IdentityBundle(
     val kemPub: ByteArray
 )
 
-// Hasil membuka pesan pribadi yang tanda tangannya sudah valid.
+// Result of opening a direct message whose signature is valid.
 class DirectMsg(val text: String, val senderDer: ByteArray)
 
 object MeshCrypto {
@@ -53,7 +53,7 @@ object MeshCrypto {
     private const val PUB_SIG_TAG = "meshchat-pub-v1"
     private const val GRP_SIG_TAG = "meshchat-grp-v1"
 
-    // Ukuran ML-KEM-768 (FIPS 203).
+    // ML-KEM-768 sizes (FIPS 203).
     const val KEM_PUB_LEN = 1184
     const val KEM_CT_LEN = 1088
 
@@ -80,7 +80,7 @@ object MeshCrypto {
     fun kemPubFromBytes(b: ByteArray): MLKEMPublicKeyParameters =
         MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, b)
 
-    // ---------- tanda tangan frame PUB dan GRP ----------
+    // ---------- PUB and GRP frame signatures ----------
 
     private fun pubSigInput(name: String, ecDer: ByteArray, kemPub: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
@@ -130,7 +130,7 @@ object MeshCrypto {
     fun verifyGroup(senderDer: ByteArray, room: String, body: String, sig: ByteArray): Boolean =
         verifyData(senderDer, grpSigInput(senderDer, room, body), sig)
 
-    // ---------- derivasi kunci hibrida ----------
+    // ---------- hybrid key derivation ----------
 
     private fun hmac(key: ByteArray, data: ByteArray): ByteArray {
         val m = Mac.getInstance("HmacSHA256")
@@ -146,8 +146,8 @@ object MeshCrypto {
         return ka.generateSecret()
     }
 
-    // HKDF-SHA256: kunci AES diturunkan dari rahasia ECDH + rahasia ML-KEM.
-    // Aman selama salah satu dari keduanya belum bisa dipecahkan.
+    // HKDF-SHA256: the AES key is derived from the ECDH secret + the ML-KEM secret.
+    // It stays safe as long as either one remains unbroken.
     private fun deriveHybridAes(
         ecdh: ByteArray,
         kem: ByteArray,
@@ -159,7 +159,7 @@ object MeshCrypto {
         return SecretKeySpec(hmac(prk, info), "AES")
     }
 
-    // ---------- helper blok berawalan panjang (2 byte) ----------
+    // ---------- length-prefixed block helpers (2 bytes) ----------
 
     private fun putBlock(out: ByteArrayOutputStream, b: ByteArray) {
         out.write((b.size shr 8) and 0xFF)
@@ -177,7 +177,7 @@ object MeshCrypto {
         return r
     }
 
-    // Data yang ditandatangani: terikat ke ID paket, penerima, pengirim, dan isi pesan.
+    // Signed data: bound to the packet ID, recipient, sender and message body.
     private fun sigInput(
         id: ByteArray,
         recipDer: ByteArray,
@@ -193,7 +193,7 @@ object MeshCrypto {
         return out.toByteArray()
     }
 
-    // Format paket: id|ttl|ephPub|kemCt|iv|ct
+    // Packet format: id|ttl|ephPub|kemCt|iv|ct
     fun wrap(
         text: String,
         recipDer: ByteArray,
@@ -287,9 +287,9 @@ object MeshCrypto {
         }
     }
 
-    // ---------- enkripsi grup ----------
+    // ---------- group encryption ----------
 
-    // PBKDF2-HMAC-SHA256 manual (satu blok 32 byte), aman dipakai di Android API 23+.
+    // Manual PBKDF2-HMAC-SHA256 (one 32-byte block), safe to use on Android API 23+.
     private fun pbkdf2(pass: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(pass, "HmacSHA256"))
@@ -358,15 +358,15 @@ class Core private constructor(private val appCtx: Context) {
     val items = ArrayList<ChatItem>()
     val contacts = LinkedHashMap<String, String>()
 
-    // Kunci publik ML-KEM tiap kontak (base64), dikunci dengan lock yang sama seperti contacts.
+    // Each contact's ML-KEM public key (base64), guarded by the same lock as contacts.
     private val kemKeys = LinkedHashMap<String, String>()
 
-    // Tanda tangan frame PUB tiap kontak (base64), supaya bisa diteruskan ke perangkat lain.
+    // Each contact's PUB frame signature (base64), so it can be forwarded to other devices.
     private val pubSigs = LinkedHashMap<String, String>()
     val verified = LinkedHashSet<String>()
     private val relayStore = LinkedHashMap<String, String>()
 
-    // Dedupe: simpan hash pesan yang sudah pernah diproses (grup dan pribadi).
+    // Dedupe: store hashes of messages already processed (group and direct).
     private val seenGroup = LinkedHashSet<String>()
     private val seenDirect = LinkedHashSet<String>()
 
@@ -383,7 +383,7 @@ class Core private constructor(private val appCtx: Context) {
 
     private fun firstSeenGroup(line: String): Boolean = firstSeenIn(seenGroup, line)
 
-    // Cache kunci grup supaya PBKDF2 (berat) tidak diulang untuk tiap pesan.
+    // Cache the group key so the expensive PBKDF2 is not repeated for every message.
     @Volatile
     private var groupKeyCache: Triple<String, String, SecretKeySpec>? = null
 
@@ -410,7 +410,7 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var themeIdx: Int = 0
 
-    // Indeks warna aksen (ACCENTS). -1 = warna bawaan tema.
+    // Accent color index (ACCENTS). -1 = theme default.
     @Volatile
     var accentIdx: Int = -1
 
@@ -507,7 +507,7 @@ class Core private constructor(private val appCtx: Context) {
     }
 
     private fun loadOrCreateIdentity(): IdentityBundle {
-        // ----- kunci EC (identitas + tanda tangan) -----
+        // ----- EC key (identity + signatures) -----
         val sealedPriv = prefs.getString("sealed_priv", null)
         val pubStr = prefs.getString("pub_der", null)
         var privBytes: ByteArray? = null
@@ -533,7 +533,7 @@ class Core private constructor(private val appCtx: Context) {
             finalPub = pubBytes
         }
 
-        // ----- kunci ML-KEM-768 (pertukaran kunci tahan kuantum) -----
+        // ----- ML-KEM-768 key (post-quantum key exchange) -----
         val sealedKem = prefs.getString("sealed_kem_priv", null)
         val kemPubStr = prefs.getString("kem_pub", null)
         var kemPrivBytes: ByteArray? = null
@@ -609,16 +609,16 @@ class Core private constructor(private val appCtx: Context) {
     fun setGroup(name: String, pass: String): Boolean {
         val clean = cleanName(name).ifEmpty { "mesh-room" }
         if (pass.isNotEmpty() && pass.length < MIN_GROUP_PASS) {
-            say("[!] Passphrase minimal $MIN_GROUP_PASS karakter", YEL)
+            say("[!] Passphrase must be at least $MIN_GROUP_PASS characters", YEL)
             return false
         }
         groupName = clean
         groupPass = pass
         groupKeyCache = null
         prefs.edit().putString("group_name", clean).apply()
-        say("[ok] Grup: $clean", GREEN)
+        say("[ok] Group: $clean", GREEN)
         if (pass.isEmpty()) {
-            say("[!] Tanpa passphrase, pesan grup TIDAK terenkripsi", YEL)
+            say("[!] No passphrase: group messages are NOT encrypted", YEL)
         }
         return true
     }
@@ -652,12 +652,12 @@ class Core private constructor(private val appCtx: Context) {
         ui?.onContacts()
     }
 
-    // Kontak hanya diterima kalau frame PUB-nya ditandatangani oleh kunci EC pemiliknya.
+    // A contact is accepted only if its PUB frame is signed by the owner's EC key.
     fun learnContact(key: String, rawName: String, kemKey: String, sigB64: String) {
         val cleanKey = key.trim()
         if (cleanKey.isEmpty() || cleanKey == b64(ident.pubDer)) return
 
-        // Nama harus sudah bersih persis seperti yang ditandatangani pengirim.
+        // The name must already be clean, exactly as the sender signed it.
         if (rawName.isEmpty() || rawName != cleanName(rawName)) return
 
         val kemBytes = ub(kemKey)
@@ -689,7 +689,7 @@ class Core private constructor(private val appCtx: Context) {
         }
         if (changed) {
             ui?.onContacts()
-            say("[+] Kontak: $name", GREEN)
+            say("[+] Contact: $name", GREEN)
         }
     }
 
@@ -698,7 +698,7 @@ class Core private constructor(private val appCtx: Context) {
             try {
                 val payload = text.toByteArray(Charsets.UTF_8)
                 if (payload.size > MAX_BYTES) {
-                    say("[!] Pesan melebihi batas $MAX_BYTES byte", YEL)
+                    say("[!] Message exceeds the $MAX_BYTES byte limit", YEL)
                     return@Thread
                 }
 
@@ -722,13 +722,13 @@ class Core private constructor(private val appCtx: Context) {
                 val recip = targetKey ?: return@Thread
                 val recipDer = ub(recip)
                 if (recipDer.isEmpty()) {
-                    say("[!] Kunci tujuan tidak valid", YEL)
+                    say("[!] Invalid recipient key", YEL)
                     return@Thread
                 }
 
                 val recipKem = synchronized(contacts) { kemKeys[recip] }?.let { ub(it) }
                 if (recipKem == null || recipKem.size != MeshCrypto.KEM_PUB_LEN) {
-                    say("[!] Kontak belum mengirim kunci ML-KEM (kedua HP harus versi terbaru)", YEL)
+                    say("[!] Contact has not sent an ML-KEM key yet (both phones must run the latest version)", YEL)
                     return@Thread
                 }
 
@@ -737,7 +737,7 @@ class Core private constructor(private val appCtx: Context) {
                 putRelay(wrapped, pktId)
                 pushItem(ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN))
             } catch (e: Exception) {
-                say("[!] Gagal mengirim: ${e.message}", YEL)
+                say("[!] Send failed: ${e.message}", YEL)
             } finally {
                 onDone()
             }
@@ -755,7 +755,7 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
-    // GRP|kunciEC|room|body|tandatangan
+    // GRP|ecKey|room|body|signature
     private fun handleGroupLine(line: String, p: List<String>) {
         val senderKey = p[1]
         val room = p[2]
@@ -765,7 +765,7 @@ class Core private constructor(private val appCtx: Context) {
         val pass = groupPass
         if (room != myRoom) return
 
-        // Pengirim harus terbukti memegang kunci EC yang dia klaim.
+        // The sender must prove possession of the EC key they claim.
         val senderDer = ub(senderKey)
         if (senderDer.isEmpty() || senderDer.size > 200) return
         val gsig = ub(p[4])
@@ -808,11 +808,11 @@ class Core private constructor(private val appCtx: Context) {
         val p = line.split("|")
         when (p[0]) {
             "PUB" -> {
-                // PUB|nama|kunciEC|kunciML-KEM|tandatangan
+                // PUB|name|ecKey|mlKemKey|signature
                 if (p.size == 5) learnContact(p[2], p[1], p[3], p[4])
             }
             "GRP" -> {
-                // GRP|kunciEC|room|body|tandatangan
+                // GRP|ecKey|room|body|signature
                 if (p.size == 5 && groupMode) {
                     handleGroupLine(line, p)
                 }
@@ -840,7 +840,7 @@ class Core private constructor(private val appCtx: Context) {
 
                 val opened = MeshCrypto.open(line, ident.priv, ident.kemPriv, ident.pubDer)
                 if (opened != null) {
-                    // Paket ini untuk kita: jangan diteruskan lagi (TTL 0).
+                    // This packet is for us: do not forward it again (TTL 0).
                     synchronized(relayStore) {
                         relayStore[pktId] = listOf(pktId, "0", p[2], p[3], p[4], p[5]).joinToString("|")
                     }
@@ -874,12 +874,12 @@ class Core private constructor(private val appCtx: Context) {
             return
         }
         if (!adapter.isEnabled) {
-            say("[!] Bluetooth nonaktif", YEL)
+            say("[!] Bluetooth is off", YEL)
             synchronized(lockObj) { meshRunning = false }
             return
         }
 
-        say("[..] Mesh RFCOMM aktif", DIM)
+        say("[..] Mesh RFCOMM active", DIM)
 
         Thread {
             try {
@@ -950,7 +950,7 @@ class Core private constructor(private val appCtx: Context) {
                 val mySig = MeshCrypto.signPub(ident.priv, myName, ident.pubDer, ident.kemPub)
                 writer.write("PUB|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}|${b64(mySig)}\n")
 
-                // Teruskan kontak yang kita kenal, lengkap dengan tanda tangan aslinya.
+                // Forward the contacts we know, with their original signatures.
                 val contactSnap = synchronized(contacts) {
                     contacts.entries.mapNotNull { e ->
                         val kem = kemKeys[e.key]
