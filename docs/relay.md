@@ -38,8 +38,8 @@ Packet format: `id|ttl|ephPub|kemCt|iv|ct`
    range 1 to 16).
 2. On every exchange a packet is sent with its TTL reduced by one. A packet
    with TTL 0 is never sent.
-3. A receiver checks the packet ID. If the ID is already in its queue, the
-   packet is dropped. Otherwise it is stored and the device tries to
+3. A receiver hashes the packet without its TTL. If that hash is already in
+   its queue, the packet is dropped. Otherwise it is stored and the device tries to
    decrypt it.
 4. If it can decrypt and the signature is valid, the message is shown once.
    The queued copy is changed to TTL 0, so it is not forwarded again and
@@ -66,8 +66,8 @@ to the sender, not devices further away.
 |---|---|
 | Relay queue size | 256 packets, oldest dropped first |
 | Hop limit (TTL) | default 6, maximum 16 |
-| Duplicate memory, direct messages | 512 entries |
-| Duplicate memory, group messages | 512 entries |
+| Duplicate memory, direct messages | 2048 entries |
+| Duplicate memory, group messages | 2048 entries |
 | Message size | `MAX_BYTES` (see `Contracts.kt`), checked on send and receive |
 | Longest accepted line | `MAX_BYTES * 2 + 2048` characters |
 
@@ -76,9 +76,9 @@ them, and undelivered packets are lost.
 
 ## Not implemented yet
 
-- Per-peer rate limits and limits on the number of frames per connection
+- Per-peer rate limits
 - Expiry of queued packets by time
-- Authenticated TTL (a relay can change it) and longer packet IDs
+- Authenticated TTL (a relay can change it)
 - Relaying of group messages
 - Keeping the queue across restarts
 

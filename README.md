@@ -43,7 +43,7 @@ Encrypted offline chat for Android. Send text messages between phones over Bluet
 
 ## Download
 
-1. Open the [Releases](../../releases) page and download the latest `MeshChat.apk` (or grab `meshchat-apk` from **Actions** artifacts).
+1. Open the [Releases](../../releases) page and download the latest `MeshChat.apk` (or grab `MeshChat.apk` from the **Actions** artifacts).
 2. If Android asks, allow "Install unknown apps" for your browser or file manager.
 3. Open the app and allow Bluetooth (and notification on Android 13+) permissions.
 
@@ -52,4 +52,23 @@ Encrypted offline chat for Android. Send text messages between phones over Bluet
 > **Updating:** the release notes say whether the APK is a **Signed release APK** or a **Debug APK**.
 >
 > - **Signed release APK:** signed with the same key on every build, so you can install it over the old version and keep your data.
-> - **Debug APK:** signed with a debug key that changes on every build, so Android refuses to install it over an old one. Uninstall the old app first. This resets your ident
+> - **Debug APK:** signed with a debug key that changes on every build, so Android refuses to install it over an old one. Uninstall the old app first. This resets your identity key and contacts, so verify your contacts again afterwards.
+
+## How to use
+
+1. Pair the phones in Android Bluetooth settings, then open MeshChat on each of them.
+2. Wait for the other phone to appear as a contact.
+3. **Direct chat:** pick the contact in the list, type a message and send it.
+4. **Verify a contact:** open **⋮ → Verify Key**, compare the fingerprints in person, then tap **VERIFY ✓**.
+5. **Group chat:** switch with **⋮ → Contact Mode -> Group Mode**, tap the group name, and enter the same room name and passphrase (at least 6 characters) on every phone. The passphrase is not saved, so enter it again after the app restarts.
+6. **Profile photo and color:** tap the avatar to choose a photo and long-press it to remove the photo. Colors are under **⋮ → Photo & color**.
+
+The **⋮** menu also has copy last message, theme, language and app lock.
+
+## Documentation
+
+See [docs/](docs/README.md) for architecture, security, relay and build notes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+## License
+
+Public domain ([Unlicense](LICENSE)).

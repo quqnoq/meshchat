@@ -11,11 +11,8 @@ All code lives in `app/src/main/java/com/example/meshchat/`:
 |---|---|
 | `Core.kt` | Cryptography, identity, contacts, relay queue, Bluetooth exchange, message handling |
 | `MeshService.kt` | Background (foreground) service for Bluetooth mesh communication |
-| `MainActivity.kt` | Terminal-style user interface |
+| `MainActivity.kt` | User interface: chat view, menus, dialogs, permissions and app lock |
 | `Contracts.kt` | Shared types and constants (themes, accent colors, language, chat items) |
-
-<!-- TODO: confirm the descriptions of MeshService.kt, MainActivity.kt and
-     Contracts.kt after reading those files. -->
 
 ## Inside Core.kt
 
