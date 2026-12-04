@@ -2,6 +2,7 @@ package com.example.meshchat
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.SharedPreferences
@@ -446,6 +447,11 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var groupPass: String = ""
 
+    // The passphrase is never saved, so remember that the room was encrypted. Until it
+    // is entered again, nothing may be sent or accepted as plaintext.
+    val groupPassMissing: Boolean
+        get() = groupPass.isEmpty() && prefs.getBoolean("group_encrypted", false)
+
     @Volatile
     var themeIdx: Int = 0
 
@@ -460,10 +466,13 @@ class Core private constructor(private val appCtx: Context) {
     var appLock: Boolean = false
 
     @Volatile
-    private var meshRunning: Boolean = false
+    var meshRunning: Boolean = false
+        private set
 
+    // Each start gets a new generation, so threads from an earlier run always exit.
     @Volatile
-    private var stopRequested: Boolean = false
+    private var meshGen: Int = 0
+    private var serverSocket: BluetoothServerSocket? = null
 
     init {
         themeIdx = prefs.getInt("theme_idx", 0).coerceIn(0, THEMES.size - 1)
@@ -633,6 +642,7 @@ class Core private constructor(private val appCtx: Context) {
             .replace("\r", " ")
             .trim()
             .take(32)
+            .trim()
 
     // Names are self-asserted by the sender, so unverified contacts also show their
     // key fingerprint. Only a verified contact (✓) can be trusted by name.
@@ -660,7 +670,10 @@ class Core private constructor(private val appCtx: Context) {
         groupName = clean
         groupPass = pass
         groupKeyCache = null
-        prefs.edit().putString("group_name", clean).apply()
+        prefs.edit()
+            .putString("group_name", clean)
+            .putBoolean("group_encrypted", pass.isNotEmpty())
+            .apply()
         say("[ok] Group: $clean", GREEN)
         if (pass.isEmpty()) {
             say("[!] No passphrase: group messages are NOT encrypted", YEL)
@@ -747,8 +760,9 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
-    fun send(text: String, targetKey: String?, onDone: () -> Unit) {
+    fun send(text: String, targetKey: String?, onDone: (Boolean) -> Unit) {
         Thread {
+            var sent = false
             try {
                 val payload = text.toByteArray(Charsets.UTF_8)
                 if (payload.size > MAX_BYTES) {
@@ -759,6 +773,10 @@ class Core private constructor(private val appCtx: Context) {
                 if (groupMode) {
                     val room = groupName
                     val pass = groupPass
+                    if (pass.isEmpty() && groupPassMissing) {
+                        say("[!] Enter the group passphrase again before sending", YEL)
+                        return@Thread
+                    }
                     val body = if (pass.isNotEmpty()) {
                         "E:" + MeshCrypto.groupSeal(groupKeyFor(room, pass), room, text)
                     } else {
@@ -771,10 +789,14 @@ class Core private constructor(private val appCtx: Context) {
                     firstSeenGroup(frame)
                     val who = if (pass.isNotEmpty()) "$room 🔒" else room
                     pushItem(ChatItem(kind = 2, who = who, text = text, tag = GREEN))
+                    sent = true
                     return@Thread
                 }
 
-                val recip = targetKey ?: return@Thread
+                val recip = targetKey ?: run {
+                    say(I18n.needInput(lang), YEL)
+                    return@Thread
+                }
                 val recipDer = ub(recip)
                 if (recipDer.isEmpty()) {
                     say("[!] Invalid recipient key", YEL)
@@ -790,10 +812,11 @@ class Core private constructor(private val appCtx: Context) {
                 val wrapped = MeshCrypto.wrap(text, recipDer, recipKem, ident.priv, ident.pubDer, ttl = 6)
                 putRelay(wrapped, relayKey(wrapped))
                 pushItem(ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN))
+                sent = true
             } catch (e: Exception) {
                 say("[!] Send failed: ${e.message}", YEL)
             } finally {
-                onDone()
+                onDone(sent)
             }
         }.start()
     }
@@ -844,7 +867,7 @@ class Core private constructor(private val appCtx: Context) {
             val key = groupKeyFor(myRoom, pass)
             msgText = MeshCrypto.groupOpen(key, room, body.substring(2)) ?: return
         } else if (body.startsWith("P:")) {
-            if (pass.isNotEmpty()) return
+            if (pass.isNotEmpty() || groupPassMissing) return
             val bytes = ub(body.substring(2))
             if (bytes.isEmpty() || bytes.size > MAX_BYTES) return
             msgText = String(bytes, Charsets.UTF_8)
@@ -931,18 +954,18 @@ class Core private constructor(private val appCtx: Context) {
 
     @SuppressLint("MissingPermission")
     fun startMesh() {
-        synchronized(lockObj) {
+        val gen = synchronized(lockObj) {
             if (meshRunning) return
             meshRunning = true
-            stopRequested = false
+            ++meshGen
         }
         val adapter = bt ?: run {
-            synchronized(lockObj) { meshRunning = false }
+            endMesh(gen)
             return
         }
         if (!adapter.isEnabled) {
             say("[!] Bluetooth is off", YEL)
-            synchronized(lockObj) { meshRunning = false }
+            endMesh(gen)
             return
         }
 
@@ -951,9 +974,18 @@ class Core private constructor(private val appCtx: Context) {
         Thread {
             try {
                 val server = adapter.listenUsingInsecureRfcommWithServiceRecord("meshchat", APP_UUID)
-                while (!stopRequested) {
+                synchronized(lockObj) {
+                    if (gen != meshGen) {
+                        server.close()
+                        return@Thread
+                    }
+                    serverSocket = server
+                }
+                var failures = 0
+                while (gen == meshGen) {
                     try {
                         val sock = server.accept()
+                        failures = 0
                         if (!connSlots.tryAcquire()) {
                             try { sock.close() } catch (_: Exception) {}
                             continue
@@ -968,32 +1000,41 @@ class Core private constructor(private val appCtx: Context) {
                             }
                         }.start()
                     } catch (_: Exception) {
-                        if (stopRequested) break
+                        // A dead server socket fails immediately: do not spin on it.
+                        if (gen != meshGen || !adapter.isEnabled || ++failures >= 5) break
+                        Thread.sleep(1000L)
                     }
                 }
-                try { server.close() } catch (_: Exception) {}
             } catch (e: Exception) {
-                say("[!] Server socket: ${e.message}", YEL)
+                if (gen == meshGen) say("[!] Server socket: ${e.message}", YEL)
             } finally {
-                synchronized(lockObj) { meshRunning = false }
+                endMesh(gen)
             }
         }.start()
 
         Thread {
-            while (!stopRequested) {
+            while (gen == meshGen) {
+                if (!adapter.isEnabled) {
+                    endMesh(gen)
+                    break
+                }
                 val bonded = try {
                     adapter.bondedDevices?.toList().orEmpty()
                 } catch (_: Exception) {
                     emptyList()
                 }
                 for (dev in bonded) {
-                    if (stopRequested) break
+                    if (gen != meshGen) break
+                    var sock: BluetoothSocket? = null
                     try {
                         adapter.cancelDiscovery()
-                        val sock: BluetoothSocket = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
+                        sock = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
                         sock.connect()
                         exchange(sock, isClient = true)
                     } catch (_: Exception) {
+                    } finally {
+                        // Also closes the socket when connect() fails.
+                        try { sock?.close() } catch (_: Exception) {}
                     }
                 }
                 try {
@@ -1006,9 +1047,17 @@ class Core private constructor(private val appCtx: Context) {
     }
 
     fun stopMesh() {
-        stopRequested = true
+        endMesh(meshGen)
+    }
+
+    // Ends one run and closes its server socket, which unblocks accept().
+    private fun endMesh(gen: Int) {
         synchronized(lockObj) {
+            if (gen != meshGen) return
+            meshGen++
             meshRunning = false
+            try { serverSocket?.close() } catch (_: Exception) {}
+            serverSocket = null
         }
     }
 

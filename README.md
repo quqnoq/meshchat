@@ -16,7 +16,7 @@ Encrypted offline chat for Android. Send text messages between phones over Bluet
 - **Signed messages:** every direct message is signed with the sender's identity key (ECDSA, SHA-256) inside the encrypted payload. The signature covers the packet ID, the recipient, the sender and the message, so messages cannot be forged, altered or redirected to another recipient
 - **Signed announcements and group messages:** a contact announcement (name, EC key and ML-KEM key) and every group message are signed with the sender's identity key and checked before they are accepted
 - **Fingerprint verification** (`VERIFY` / `UNVERIFY`): sender names are shown in green with a ✓ only after you verify the contact; unverified senders are shown in yellow
-- **Group rooms:** with a passphrase, messages are encrypted with AES-256-GCM using a key derived via PBKDF2-HMAC-SHA256 (100,000 iterations); the room name is bound to each message. Rooms without a passphrase are sent **unencrypted** and the app warns you
+- **Group rooms:** with a passphrase, messages are encrypted with AES-256-GCM using a key derived via PBKDF2-HMAC-SHA256 (600,000 iterations); the room name is bound to each message. Rooms without a passphrase are sent **unencrypted** and the app warns you
 - Identity private keys (EC and ML-KEM) are wrapped with an Android Keystore AES-256-GCM key; Android cloud backup is disabled
 - Background Bluetooth mesh service (`MeshService`) with a relay store for multi-hop forwarding of direct messages across paired devices
 - Duplicate message suppression for both direct and group messages

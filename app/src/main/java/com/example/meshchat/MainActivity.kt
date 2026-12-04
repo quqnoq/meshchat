@@ -79,6 +79,7 @@ class MainActivity : Activity(), UiHook {
     var leftAt = 0L
 
     private var avatarBmp: Bitmap? = null
+    private var shownKeys: List<String> = emptyList()
 
     val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
 
@@ -197,7 +198,9 @@ class MainActivity : Activity(), UiHook {
             return
         }
         val miss = missingPerms()
-        if (miss.isEmpty()) {
+        // Only the Bluetooth permissions are required; notifications are optional.
+        val btMissing = miss.any { it != Manifest.permission.POST_NOTIFICATIONS }
+        if (miss.isEmpty() || (permAskedThisSession && !btMissing)) {
             startMeshService()
             return
         }
@@ -374,7 +377,7 @@ class MainActivity : Activity(), UiHook {
     }
 
     fun startMeshService() {
-        if (serviceStarted || locked) return
+        if (locked || (serviceStarted && core.meshRunning)) return
         try {
             val i = Intent(this, MeshService::class.java)
             if (Build.VERSION.SDK_INT >= 26) {
@@ -1090,9 +1093,9 @@ class MainActivity : Activity(), UiHook {
         updateStatus()
         val t = theme()
         val p = spin.selectedItemPosition
-        val names = synchronized(core.contacts) {
-            core.contacts.keys.map { core.label(it) }
-        }
+        val selected = shownKeys.getOrNull(p)
+        shownKeys = synchronized(core.contacts) { core.contacts.keys.toList() }
+        val names = shownKeys.map { core.label(it) }
         spin.adapter = object : ArrayAdapter<String>(
             this@MainActivity,
             android.R.layout.simple_spinner_dropdown_item,
@@ -1110,15 +1113,16 @@ class MainActivity : Activity(), UiHook {
                     setBackgroundColor(t.bar)
                 }
         }
-        if (p in names.indices) {
-            spin.setSelection(p)
+        // Restore the selection by key, because positions shift when a contact is evicted.
+        val restored = shownKeys.indexOf(selected)
+        if (restored >= 0) {
+            spin.setSelection(restored)
         }
     }
 
     fun selectedKey(): String? {
         val i = spin.selectedItemPosition
-        val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
-        return if (i in keys.indices) keys[i] else null
+        return shownKeys.getOrNull(i)
     }
 
     fun verifyDialog() {
@@ -1224,11 +1228,12 @@ class MainActivity : Activity(), UiHook {
         sendGuardRunnable = guard
         mainHandler.postDelayed(guard, SEND_GUARD_MS)
 
-        core.send(t, tk) {
-            cancelSendGuard()
+        core.send(t, tk) { sent ->
             runOnUiThread {
+                cancelSendGuard()
                 setSendingState(false)
-                if (!isFinishing && !isDestroyed) {
+                // Keep the draft if sending failed, or if the user has typed something new.
+                if (sent && !isFinishing && !isDestroyed && msg.text.toString().trim() == t) {
                     msg.text.clear()
                     msg.requestFocus()
                 }

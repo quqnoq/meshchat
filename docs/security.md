@@ -12,7 +12,7 @@
 | Post-quantum key agreement | ML-KEM-768 (FIPS 203), BouncyCastle |
 | Key derivation (direct messages) | HMAC-SHA256 extract-and-expand over both secrets |
 | Message encryption | AES-256-GCM, random 96-bit IV |
-| Group key from passphrase | PBKDF2-HMAC-SHA256, 100,000 iterations |
+| Group key from passphrase | PBKDF2-HMAC-SHA256, 600,000 iterations |
 | Private key storage | Sealed with an AES-256-GCM key in Android Keystore |
 
 ## Direct messages
