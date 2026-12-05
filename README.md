@@ -2,26 +2,33 @@
   <img src="assets/logo.svg" width="160" alt="MeshChat">
 </p>
 
-<h1 align="center">MeshChat</h1>
+# MeshChat
 
-<p align="center">
-  <a href="https://github.com/quqnoq/meshchat/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/quqnoq/meshchat/build.yml?branch=main&label=Build&logo=github" alt="Build status"></a>
-  <a href="https://github.com/quqnoq/meshchat/releases/latest"><img src="https://img.shields.io/github/downloads/quqnoq/meshchat/total?label=Downloads&logo=github" alt="Downloads"></a>
-  <img src="https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 6.0+">
-  <img src="https://img.shields.io/badge/Kotlin-1.9-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin 1.9">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Unlicense-blue" alt="License: Unlicense"></a>
-</p>
+[![Build MeshChat](https://github.com/quqnoq/meshchat/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/quqnoq/meshchat/actions/workflows/build.yml)
+[![Release v2.0](https://img.shields.io/badge/release-v2.0-orange)](https://github.com/quqnoq/meshchat/releases/latest)
+[![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue)](LICENSE)
+![Android 6.0+](https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white)
 
-<p align="center">
-  <a href="#features">Features</a> •
-  <a href="#download">Download</a> •
-  <a href="docs/README.md">Documentation</a> •
-  <a href="SECURITY.md">Security</a>
-</p>
-
-Encrypted offline chat for Android. Send text messages between phones over Bluetooth, no internet needed.
+MeshChat is an encrypted offline chat app for Android. It sends text messages between phones over Bluetooth, with no internet and no server.
 
 > **Status:** experimental and not audited. Don't rely on it for sensitive communication.
+
+## Why MeshChat
+
+- Works without internet, mobile data or a server.
+- End-to-end encrypted direct messages with a hybrid post-quantum key exchange.
+- Multi-hop relay for direct messages across paired phones.
+- Open source.
+
+## Platform Support
+
+| Platform | Build from source | Release APK |
+|---|---|---|
+| Android 6.0+ | Yes | Yes |
+| iOS | No | No |
+| Desktop | No | No |
+
+Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshchat/releases).
 
 ## Features
 
