@@ -25,6 +25,18 @@ class CryptoTest {
         assertEquals(b64(alice.public.encoded), b64(msg.senderDer))
     }
 
+    // Identity keys are saved as raw bytes; they must load again after a restart.
+    @Test
+    fun savedKemKeyReloads() {
+        val savedPriv = bobKem.first.encoded
+        val savedPub = bobKem.second.encoded
+        assertEquals(2400, savedPriv.size)
+        assertEquals(MeshCrypto.KEM_PUB_LEN, savedPub.size)
+        val p = MeshCrypto.wrap("halo", bob.public.encoded, savedPub, alice.private, alice.public.encoded)
+        val msg = MeshCrypto.open(p, bob.private, MeshCrypto.kemPrivFromBytes(savedPriv), bob.public.encoded)
+        assertEquals("halo", msg!!.text)
+    }
+
     @Test
     fun wrongRecipientCannotOpen() {
         val eve = MeshCrypto.newKeys()
