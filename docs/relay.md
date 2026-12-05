@@ -22,7 +22,7 @@ A ──bluetooth──> B ──bluetooth──> C
 
 | Frame | Content |
 |---|---|
-| `PUB` | Own name and public keys, signed |
+| `PUB` | Own name, public keys and timestamp, signed |
 | `PUB` | Every contact already known, with its original signature |
 | direct packet | Every packet in the relay queue whose TTL is above 0 |
 | `GRP` | Group messages this device sent itself |
@@ -38,8 +38,8 @@ Packet format: `id|ttl|ephPub|kemCt|iv|ct`
    range 1 to 16).
 2. On every exchange a packet is sent with its TTL reduced by one. A packet
    with TTL 0 is never sent.
-3. A receiver checks the packet ID. If the ID is already in its queue, the
-   packet is dropped. Otherwise it is stored and the device tries to
+3. A receiver hashes the packet without its TTL. If that packet is already in
+   its queue, it is dropped. Otherwise it is stored and the device tries to
    decrypt it.
 4. If it can decrypt and the signature is valid, the message is shown once.
    The queued copy is changed to TTL 0, so it is not forwarded again and
@@ -65,20 +65,20 @@ to the sender, not devices further away.
 | Limit | Value |
 |---|---|
 | Relay queue size | 256 packets, oldest dropped first |
+| Relay packet lifetime | 12 hours 10 minutes |
 | Hop limit (TTL) | default 6, maximum 16 |
-| Duplicate memory, direct messages | 512 entries |
-| Duplicate memory, group messages | 512 entries |
+| Replay memory, direct and group | 4096 entries each, saved across restarts |
 | Message size | `MAX_BYTES` (see `Contracts.kt`), checked on send and receive |
 | Longest accepted line | `MAX_BYTES * 2 + 2048` characters |
+| Incoming connections | 3 at once, 60 seconds and 1000 frames each |
 
-The queue and duplicate memory live in RAM only. Closing the app clears
-them, and undelivered packets are lost.
+The relay queue lives in RAM only. Closing the app clears it, and
+undelivered packets are lost.
 
 ## Not implemented yet
 
-- Per-peer rate limits and limits on the number of frames per connection
-- Expiry of queued packets by time
-- Authenticated TTL (a relay can change it) and longer packet IDs
+- Per-peer rate limits
+- Authenticated TTL (a relay can change it)
 - Relaying of group messages
 - Keeping the queue across restarts
 

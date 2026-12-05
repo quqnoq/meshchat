@@ -1,6 +1,5 @@
 package com.example.meshchat
 
-import android.util.Base64
 import java.util.UUID
 
 val APP_UUID: UUID = UUID.fromString("7d1c4a5e-8b2f-4e61-9a3d-5c0f2b6e1a90")
@@ -140,14 +139,57 @@ object I18n {
         else -> "Offline Bluetooth Mesh • Encrypted"
     }
 
-    fun groupSummary(l: Lang, name: String, hasPass: Boolean): String {
-        val lockMark = if (hasPass) "🔒" else "🔓"
-        return when (l) {
-            Lang.ID -> "$lockMark Grup: $name"
-            Lang.RU -> "$lockMark Группа: $name"
-            Lang.DE -> "$lockMark Gruppe: $name"
-            else -> "$lockMark Group: $name"
+    fun groupSummary(l: Lang, name: String, hasPass: Boolean, plain: Boolean): String {
+        val mark = if (hasPass) "🔒" else if (plain) "🔓" else "⚠"
+        val base = when (l) {
+            Lang.ID -> "$mark Grup: $name"
+            Lang.RU -> "$mark Группа: $name"
+            Lang.DE -> "$mark Gruppe: $name"
+            else -> "$mark Group: $name"
         }
+        return if (hasPass || plain) base else "$base • ${needPass(l)}"
+    }
+
+    fun needPass(l: Lang): String = when (l) {
+        Lang.ID -> "isi passphrase"
+        Lang.RU -> "введите пароль"
+        Lang.DE -> "Passphrase eingeben"
+        else -> "enter passphrase"
+    }
+
+    fun noEncryption(l: Lang): String = when (l) {
+        Lang.ID -> "Tanpa enkripsi (siapa pun bisa membaca)"
+        Lang.RU -> "Без шифрования (прочитать может любой)"
+        Lang.DE -> "Ohne Verschlüsselung (für alle lesbar)"
+        else -> "No encryption (anyone can read)"
+    }
+
+    fun pickContact(l: Lang): String = when (l) {
+        Lang.ID -> "— Pilih kontak —"
+        Lang.RU -> "— Выберите контакт —"
+        Lang.DE -> "— Kontakt wählen —"
+        else -> "— Select a contact —"
+    }
+
+    fun identityError(l: Lang): String = when (l) {
+        Lang.ID -> "[!] Kunci identitas tidak bisa dibuka. Coba mulai ulang HP."
+        Lang.RU -> "[!] Не удалось открыть ключ. Перезагрузите телефон."
+        Lang.DE -> "[!] Identitätsschlüssel nicht lesbar. Telefon neu starten."
+        else -> "[!] Cannot open the identity key. Try restarting the phone."
+    }
+
+    fun myFingerprint(l: Lang): String = when (l) {
+        Lang.ID -> "Fingerprint kamu"
+        Lang.RU -> "Ваш отпечаток"
+        Lang.DE -> "Dein Fingerabdruck"
+        else -> "Your fingerprint"
+    }
+
+    fun contactFingerprint(l: Lang): String = when (l) {
+        Lang.ID -> "Fingerprint kontak"
+        Lang.RU -> "Отпечаток контакта"
+        Lang.DE -> "Fingerabdruck des Kontakts"
+        else -> "Contact fingerprint"
     }
 
     fun msgHint(l: Lang): String = when (l) {
@@ -283,24 +325,4 @@ object I18n {
         Lang.DE -> if (ok) "Verifiziert" else "Nicht verifiziert"
         else -> if (ok) "Verified" else "Unverified"
     }
-}
-
-fun b64(b: ByteArray): String = Base64.encodeToString(b, Base64.NO_WRAP)
-
-fun ub(s: String): ByteArray = try {
-    Base64.decode(s, Base64.NO_WRAP)
-} catch (_: Exception) {
-    ByteArray(0)
-}
-
-fun fpFull(data: ByteArray): String {
-    if (data.isEmpty()) return "-"
-    val hex = data.joinToString("") { "%02x".format(it) }
-    return hex.chunked(4).joinToString(" ")
-}
-
-fun fpShort(key: String): String {
-    val clean = key.trim()
-    if (clean.length <= 10) return clean
-    return "${clean.take(6)}…${clean.takeLast(4)}"
 }

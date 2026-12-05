@@ -38,6 +38,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -69,7 +70,7 @@ class MainActivity : Activity(), UiHook {
 
     private var activeDialog: AlertDialog? = null
     private var clearClipRunnable: Runnable? = null
-    private var sendGuardRunnable: Runnable? = null
+    private var spinKeys: List<String> = emptyList()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     var locked = false
@@ -95,7 +96,6 @@ class MainActivity : Activity(), UiHook {
         private const val MAX_MSG_LEN = 2000
         private const val MAX_GROUP_NAME_LEN = 32
         private const val NEAR_BOTTOM_DP = 80
-        private const val SEND_GUARD_MS = 4000L
         private const val CLIP_CLEAR_MS = 30_000L
     }
 
@@ -340,7 +340,6 @@ class MainActivity : Activity(), UiHook {
     }
 
     override fun onDestroy() {
-        cancelSendGuard()
         clearClipRunnable?.let { mainHandler.removeCallbacks(it) }
         clearClipRunnable = null
         mainHandler.removeCallbacksAndMessages(null)
@@ -933,7 +932,7 @@ class MainActivity : Activity(), UiHook {
         updateStatus()
         val l = core.lang
         subTv.text = I18n.header(l)
-        groupBadge.text = I18n.groupSummary(l, core.groupName, core.groupPass.isNotEmpty())
+        groupBadge.text = I18n.groupSummary(l, core.groupName, core.groupPass.isNotEmpty(), core.groupPlain)
         msg.hint = I18n.msgHint(l)
         sendTv.contentDescription = I18n.sendBtn(l)
         logoIv.contentDescription = "MeshChat"
@@ -968,6 +967,7 @@ class MainActivity : Activity(), UiHook {
                         core.updateGroupMode(!core.groupMode)
                         applyTexts()
                         switchModeView()
+                        if (core.groupMode && !core.groupReady()) groupDialog()
                     }
                     1 -> if (core.groupMode) groupDialog() else verifyDialog()
                     2 -> copyLast()
@@ -1051,6 +1051,7 @@ class MainActivity : Activity(), UiHook {
             .setItems(names) { _, i ->
                 core.updateLang(Lang.entries.getOrElse(i) { Lang.EN })
                 applyTexts()
+                refreshContacts()
             }
             .show()
     }
@@ -1113,10 +1114,11 @@ class MainActivity : Activity(), UiHook {
     fun refreshContacts() {
         updateStatus()
         val t = theme()
-        val p = spin.selectedItemPosition
-        val names = synchronized(core.contacts) {
-            core.contacts.keys.map { core.label(it) }
-        }
+        // Keep the selection by key, never by position: the list can change.
+        val previous = selectedKey()
+        val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
+        spinKeys = keys
+        val names = listOf(I18n.pickContact(core.lang)) + keys.map { core.label(it) }
         spin.adapter = object : ArrayAdapter<String>(
             this@MainActivity,
             android.R.layout.simple_spinner_dropdown_item,
@@ -1134,16 +1136,12 @@ class MainActivity : Activity(), UiHook {
                     setBackgroundColor(t.bar)
                 }
         }
-        if (p in names.indices) {
-            spin.setSelection(p)
-        }
+        // Position 0 is the placeholder; it is used if the selected contact is gone.
+        spin.setSelection(keys.indexOf(previous) + 1)
     }
 
-    fun selectedKey(): String? {
-        val i = spin.selectedItemPosition
-        val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
-        return if (i in keys.indices) keys[i] else null
-    }
+    // The list shown on screen, not the live contact map, defines the positions.
+    fun selectedKey(): String? = spinKeys.getOrNull(spin.selectedItemPosition - 1)
 
     fun verifyDialog() {
         if (locked || isFinishing || isDestroyed) return
@@ -1153,14 +1151,16 @@ class MainActivity : Activity(), UiHook {
             return
         }
         val nm = synchronized(core.contacts) { core.contacts[k] } ?: "?"
-        val ok = k in core.verified
+        val ok = synchronized(core.verified) { k in core.verified }
+        val me = core.identityOrNull() ?: return
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle(nm)
+            .setTitle(displayName(nm))
             .setMessage(
-                "Fingerprint:\n${fpFull(ub(k))}\n\nSelf:\n${fpFull(core.ident.bundle)}\n\n" +
-                    "ID: ${fpShort(k)} (${I18n.verifiedTag(core.lang, ok)})"
+                "${I18n.contactFingerprint(core.lang)}:\n${fingerprint(k)}\n\n" +
+                    "${I18n.myFingerprint(core.lang)}:\n${fingerprint(b64(me.pubDer))}\n\n" +
+                    I18n.verifiedTag(core.lang, ok)
             )
             .setPositiveButton(if (ok) "UNVERIFY" else "VERIFY ✓") { _, _ ->
                 core.setVerified(k, !ok)
@@ -1189,8 +1189,13 @@ class MainActivity : Activity(), UiHook {
             }
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        val plainBox = CheckBox(this).apply {
+            text = I18n.noEncryption(core.lang)
+            isChecked = core.groupPlain
+        }
         box.addView(nameInp)
         box.addView(passInp)
+        box.addView(plainBox)
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
@@ -1198,15 +1203,16 @@ class MainActivity : Activity(), UiHook {
             .setView(box)
             .setPositiveButton("OK") { _, _ ->
                 val rawName = nameInp.text.toString().take(MAX_GROUP_NAME_LEN)
-                val nn = core.cleanName(rawName).ifEmpty { "mesh-room" }
+                val nn = cleanName(rawName).ifEmpty { "mesh-room" }
                 val enteredPass = passInp.text.toString()
-                val finalPass = if (enteredPass.isEmpty() && core.groupPass.isNotEmpty()) {
+                // A blank field keeps the current passphrase only for the same room.
+                val finalPass = if (enteredPass.isEmpty() && nn == core.groupName) {
                     core.groupPass
                 } else {
                     enteredPass
                 }
                 passInp.text.clear()
-                if (core.setGroup(nn, finalPass)) {
+                if (core.setGroup(nn, finalPass, plainBox.isChecked)) {
                     applyTexts()
                 }
             }
@@ -1214,11 +1220,6 @@ class MainActivity : Activity(), UiHook {
                 passInp.text.clear()
             }
             .show()
-    }
-
-    private fun cancelSendGuard() {
-        sendGuardRunnable?.let { mainHandler.removeCallbacks(it) }
-        sendGuardRunnable = null
     }
 
     private fun setSendingState(active: Boolean) {
@@ -1239,20 +1240,12 @@ class MainActivity : Activity(), UiHook {
         val tk = if (core.groupMode) null else selectedKey()
         setSendingState(true)
 
-        cancelSendGuard()
-        val guard = Runnable {
-            if (sending) {
-                setSendingState(false)
-            }
-        }
-        sendGuardRunnable = guard
-        mainHandler.postDelayed(guard, SEND_GUARD_MS)
-
-        core.send(t, tk) {
-            cancelSendGuard()
+        // send() always calls back, so the button is re-enabled there.
+        core.send(t, tk) { queued ->
             runOnUiThread {
                 setSendingState(false)
-                if (!isFinishing && !isDestroyed) {
+                // Keep the text if sending failed or the user has since edited it.
+                if (queued && !isFinishing && !isDestroyed && msg.text.toString().trim() == t) {
                     msg.text.clear()
                     msg.requestFocus()
                 }

@@ -9,31 +9,24 @@ All code lives in `app/src/main/java/com/example/meshchat/`:
 
 | File | Responsibility |
 |---|---|
-| `Core.kt` | Cryptography, identity, contacts, relay queue, Bluetooth exchange, message handling |
+| `Crypto.kt` | Cryptographic functions (`MeshCrypto`) |
+| `Wire.kt` | Encoding, fingerprints and replay cache |
+| `Core.kt` | Identity, contacts, relay queue, Bluetooth exchange, message handling |
 | `MeshService.kt` | Background (foreground) service for Bluetooth mesh communication |
 | `MainActivity.kt` | Terminal-style user interface |
 | `Contracts.kt` | Shared types and constants (themes, accent colors, language, chat items) |
 
-<!-- TODO: confirm the descriptions of MeshService.kt, MainActivity.kt and
-     Contracts.kt after reading those files. -->
+## Inside Crypto.kt and Core.kt
 
-## Inside Core.kt
-
-`Core.kt` holds two things:
-
-- **`MeshCrypto`**: a stateless object with all cryptographic functions
-  (key generation, ML-KEM, signatures, key derivation, packet wrap and
-  open, group encryption). See [security.md](security.md).
-- **`Core`**: a singleton that owns the state of the app:
-  - identity keys (EC and ML-KEM), loaded or created on first start
-  - settings (theme, accent color, language, app lock, group mode)
-  - contacts with their public keys, signatures and verified marks
-  - the relay queue and duplicate-detection memory
-  - the Bluetooth server and client threads
-  - the chat items shown on screen (last 400)
+- **`MeshCrypto`** (`Crypto.kt`): a stateless object with all cryptographic
+  functions. See [security.md](security.md).
+- **`Core`** (`Core.kt`): a singleton that owns identity keys, settings,
+  contacts, the relay queue, replay memory, the Bluetooth threads and the
+  chat items.
 
 `Core` tells the interface about changes through a hook (`onItem` for new
-messages, `onContacts` for contact changes).
+messages, `onContacts` for contact changes). `Crypto.kt` and `Wire.kt` have
+no Android dependency and are covered by unit tests in `app/src/test`.
 
 ## What is stored where
 
@@ -43,7 +36,8 @@ messages, `onContacts` for contact changes).
 | Public keys, contacts, signatures, verified marks | Saved in app preferences |
 | Settings (theme, accent, language, app lock, group name, group mode) | Saved in app preferences |
 | Group passphrase | **Never saved**; must be entered again after a restart |
-| Chat history, relay queue, duplicate memory | RAM only, lost when the app closes |
+| IDs of messages already shown | Saved in app preferences |
+| Chat history, relay queue | RAM only, lost when the app closes |
 
 ## Message flow
 
@@ -67,7 +61,8 @@ messages, `onContacts` for contact changes).
 
 ## Threads
 
-- One thread accepts incoming Bluetooth connections.
+- One thread accepts incoming Bluetooth connections, with one thread for each
+  connection.
 - One thread connects to paired devices about every 8 seconds.
 - Each message send runs on its own short-lived thread.
 - Shared data (contacts, verified set, relay queue, duplicate memory) is
@@ -82,8 +77,7 @@ How the app is built is described in [building.md](building.md).
 
 ## Planned structure
 
-As the code grows, split `Core.kt` into packages: `crypto/` (MeshCrypto),
-`bluetooth/` (exchange and sockets), `relay/` (queue and duplicate memory),
-`contacts/` and `ui/`, so each part can be tested and reviewed on its own.
-Unit tests for `MeshCrypto` are the best first step because it has no
-dependency on the Android UI.
+As the code grows, move the Bluetooth exchange, relay queue and contacts out
+of `Core.kt`, and split the dialogs out of `MainActivity.kt`.
+
+How the app is built is described in [building.md](building.md).
