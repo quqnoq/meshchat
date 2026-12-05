@@ -698,7 +698,16 @@ class MainActivity : Activity(), UiHook {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
-        col.addView(box)
+        // The box needs an explicit WRAP_CONTENT width. The default in a vertical
+        // layout is MATCH_PARENT, which shrank it to the width of the time label
+        // and cut the message off after a few characters.
+        col.addView(
+            box,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = if (out) Gravity.END else Gravity.START }
+        )
 
         val metaLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,

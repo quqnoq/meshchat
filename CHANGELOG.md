@@ -14,4 +14,5 @@
 - The selected recipient can no longer shift when the contact list changes.
 - Bluetooth server is closed properly and recovers when Bluetooth returns.
 - A group passphrase can be removed with the "No encryption" option.
+- Fixed chat bubbles showing only the first few characters of a message.
 - Added unit tests.

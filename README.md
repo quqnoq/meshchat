@@ -4,6 +4,21 @@
 
 <h1 align="center">MeshChat</h1>
 
+<p align="center">
+  <a href="https://github.com/quqnoq/meshchat/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/quqnoq/meshchat/build.yml?branch=main&label=Build&logo=github" alt="Build status"></a>
+  <a href="https://github.com/quqnoq/meshchat/releases/latest"><img src="https://img.shields.io/github/downloads/quqnoq/meshchat/total?label=Downloads&logo=github" alt="Downloads"></a>
+  <img src="https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 6.0+">
+  <img src="https://img.shields.io/badge/Kotlin-1.9-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin 1.9">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Unlicense-blue" alt="License: Unlicense"></a>
+</p>
+
+<p align="center">
+  <a href="#features">Features</a> •
+  <a href="#download">Download</a> •
+  <a href="docs/README.md">Documentation</a> •
+  <a href="SECURITY.md">Security</a>
+</p>
+
 Encrypted offline chat for Android. Send text messages between phones over Bluetooth, no internet needed.
 
 > **Status:** experimental and not audited. Don't rely on it for sensitive communication.
@@ -43,7 +58,7 @@ Encrypted offline chat for Android. Send text messages between phones over Bluet
 
 ## Download
 
-1. Open the [Releases](../../releases) page and download the latest `MeshChat.apk` (or grab `meshchat-apk` from **Actions** artifacts).
+1. Open the [Releases](../../releases) page and download the latest `MeshChat.apk` (or grab `MeshChat.apk` from the **Actions** artifacts).
 2. If Android asks, allow "Install unknown apps" for your browser or file manager.
 3. Open the app and allow Bluetooth (and notification on Android 13+) permissions.
 
