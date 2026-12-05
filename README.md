@@ -2,11 +2,33 @@
   <img src="assets/logo.svg" width="160" alt="MeshChat">
 </p>
 
-<h1 align="center">MeshChat</h1>
+# MeshChat
 
-Encrypted offline chat for Android. Send text messages between phones over Bluetooth, no internet needed.
+[![Build MeshChat](https://github.com/quqnoq/meshchat/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/quqnoq/meshchat/actions/workflows/build.yml)
+[![Release v1.5](https://img.shields.io/badge/release-v1.5-orange)](https://github.com/quqnoq/meshchat/releases/latest)
+[![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue)](LICENSE)
+![Android 6.0+](https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white)
+
+MeshChat is an encrypted offline chat app for Android. It sends text messages between phones over Bluetooth, with no internet and no server.
 
 > **Status:** experimental and not audited. Don't rely on it for sensitive communication.
+
+## Why MeshChat
+
+- Works without internet, mobile data or a server.
+- End-to-end encrypted direct messages with a hybrid post-quantum key exchange.
+- Multi-hop relay for direct messages across paired phones.
+- Open source.
+
+## Platform Support
+
+| Platform | Build from source | Release APK |
+|---|---|---|
+| Android 6.0+ | Yes | Yes |
+| iOS | No | No |
+| Desktop | No | No |
+
+Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshchat/releases).
 
 ## Features
 
@@ -16,7 +38,7 @@ Encrypted offline chat for Android. Send text messages between phones over Bluet
 - **Signed messages:** every direct message is signed with the sender's identity key (ECDSA, SHA-256) inside the encrypted payload. The signature covers the packet ID, the recipient, the sender and the message, so messages cannot be forged, altered or redirected to another recipient
 - **Signed announcements and group messages:** a contact announcement (name, EC key and ML-KEM key) and every group message are signed with the sender's identity key and checked before they are accepted
 - **Fingerprint verification** (`VERIFY` / `UNVERIFY`): sender names are shown in green with a ✓ only after you verify the contact; unverified senders are shown in yellow
-- **Group rooms:** with a passphrase, messages are encrypted with AES-256-GCM using a key derived via PBKDF2-HMAC-SHA256 (100,000 iterations); the room name is bound to each message. Rooms without a passphrase are sent **unencrypted** and the app warns you
+- **Group rooms:** with a passphrase, messages are encrypted with AES-256-GCM using a key derived via PBKDF2-HMAC-SHA256 (600,000 iterations); the room name is bound to each message. Rooms without a passphrase are sent **unencrypted** and the app warns you
 - Identity private keys (EC and ML-KEM) are wrapped with an Android Keystore AES-256-GCM key; Android cloud backup is disabled
 - Background Bluetooth mesh service (`MeshService`) with a relay store for multi-hop forwarding of direct messages across paired devices
 - Duplicate message suppression for both direct and group messages
@@ -43,7 +65,7 @@ Encrypted offline chat for Android. Send text messages between phones over Bluet
 
 ## Download
 
-1. Open the [Releases](../../releases) page and download the latest `MeshChat.apk` (or grab `meshchat-apk` from **Actions** artifacts).
+1. Open the [Releases](../../releases) page and download the latest `MeshChat.apk` (or grab `MeshChat.apk` from the **Actions** artifacts).
 2. If Android asks, allow "Install unknown apps" for your browser or file manager.
 3. Open the app and allow Bluetooth (and notification on Android 13+) permissions.
 
