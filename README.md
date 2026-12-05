@@ -5,7 +5,7 @@
 # MeshChat
 
 [![Build MeshChat](https://github.com/quqnoq/meshchat/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/quqnoq/meshchat/actions/workflows/build.yml)
-[![Release v1.5](https://img.shields.io/badge/release-v1.5-orange)](https://github.com/quqnoq/meshchat/releases/latest)
+[![Release v2.0](https://img.shields.io/badge/release-v2.0-orange)](https://github.com/quqnoq/meshchat/releases/latest)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue)](LICENSE)
 ![Android 6.0+](https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white)
 
@@ -38,7 +38,7 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 - **Signed messages:** every direct message is signed with the sender's identity key (ECDSA, SHA-256) inside the encrypted payload. The signature covers the packet ID, the recipient, the sender and the message, so messages cannot be forged, altered or redirected to another recipient
 - **Signed announcements and group messages:** a contact announcement (name, EC key and ML-KEM key) and every group message are signed with the sender's identity key and checked before they are accepted
 - **Fingerprint verification** (`VERIFY` / `UNVERIFY`): sender names are shown in green with a ✓ only after you verify the contact; unverified senders are shown in yellow
-- **Group rooms:** with a passphrase, messages are encrypted with AES-256-GCM using a key derived via PBKDF2-HMAC-SHA256 (600,000 iterations); the room name is bound to each message. Rooms without a passphrase are sent **unencrypted** and the app warns you
+- **Group rooms:** with a passphrase, messages are encrypted with AES-256-GCM using a key derived via PBKDF2-HMAC-SHA256 (600,000 iterations); the room name is bound to each message. A room is sent **unencrypted** only if you tick "No encryption". The passphrase is not saved and must be entered again after a restart
 - Identity private keys (EC and ML-KEM) are wrapped with an Android Keystore AES-256-GCM key; Android cloud backup is disabled
 - Background Bluetooth mesh service (`MeshService`) with a relay store for multi-hop forwarding of direct messages across paired devices
 - Duplicate message suppression for both direct and group messages
@@ -48,6 +48,7 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 - Three themes (Matrix Dark, Slate Light, Mesh Dark) and six accent colors (green, blue, purple, orange, pink, red)
 - Flat message blocks: incoming messages have an accent bar on the left, and the time sits under each message
 - A status strip under the header shows the mesh state and the number of contacts. System notices appear there briefly instead of cluttering the chat
+- **Chat appearance** screen with a live preview: text size (S, M, L, XL), square or round bubbles, show or hide message time, theme, accent color and profile photo
 - Optional local profile photo (see [How to use](#how-to-use))
 
 ### Privacy and security
@@ -56,6 +57,17 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 - Screenshots and screen recording are blocked inside the app (`FLAG_SECURE`)
 - Automatic clipboard wipe 30 seconds after copying a message
 - Multi-language support (EN, ID, RU, DE)
+
+## How to use
+
+1. Install the same version on both phones and pair them in Android Bluetooth settings.
+2. Open MeshChat on both. Each contact appears after the phones have exchanged data.
+3. **Direct message:** pick a contact, type, and press the send button.
+4. **Verify a contact:** open the **⋮** menu, choose **Verify Key**, and compare the fingerprints on both phones.
+5. **Group:** switch to group mode from the **⋮** menu. Everyone enters the same room name and passphrase.
+6. **Change the look:** open **⋮ → Chat appearance**. Tap the profile square in the header to set a photo; long-press it to remove it.
+
+A ✓ under your message means it was queued for sending, not that it was received.
 
 ## Requirements
 

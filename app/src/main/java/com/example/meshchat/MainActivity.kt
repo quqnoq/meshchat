@@ -38,6 +38,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -69,7 +70,7 @@ class MainActivity : Activity(), UiHook {
 
     private var activeDialog: AlertDialog? = null
     private var clearClipRunnable: Runnable? = null
-    private var sendGuardRunnable: Runnable? = null
+    private var spinKeys: List<String> = emptyList()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     var locked = false
@@ -95,7 +96,6 @@ class MainActivity : Activity(), UiHook {
         private const val MAX_MSG_LEN = 2000
         private const val MAX_GROUP_NAME_LEN = 32
         private const val NEAR_BOTTOM_DP = 80
-        private const val SEND_GUARD_MS = 4000L
         private const val CLIP_CLEAR_MS = 30_000L
     }
 
@@ -340,7 +340,6 @@ class MainActivity : Activity(), UiHook {
     }
 
     override fun onDestroy() {
-        cancelSendGuard()
         clearClipRunnable?.let { mainHandler.removeCallbacks(it) }
         clearClipRunnable = null
         mainHandler.removeCallbacksAndMessages(null)
@@ -458,11 +457,11 @@ class MainActivity : Activity(), UiHook {
             setColor(color)
         }
 
-    fun accentBg(bar: Int, fill: Int): LayerDrawable {
+    fun accentBg(bar: Int, fill: Int, r: Int): LayerDrawable {
         val ld = LayerDrawable(
             arrayOf(
-                roundBg(bar, 8, 8, 8, 8),
-                roundBg(fill, 0, 8, 8, 0)
+                roundBg(bar, r, r, r, r),
+                roundBg(fill, 0, r, r, 0)
             )
         )
         ld.setLayerInset(1, dp(3), 0, 0, 0)
@@ -665,9 +664,10 @@ class MainActivity : Activity(), UiHook {
         val out = item.kind == 2
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
+        val radius = if (core.roundBubbles) 18 else 8
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = if (out) roundBg(t.outB, 8, 8, 8, 8) else accentBg(t.acc, t.inB)
+            background = if (out) roundBg(t.outB, radius, radius, radius, radius) else accentBg(t.acc, t.inB, radius)
             setPadding(dp(if (out) 12 else 15), dp(8), dp(12), dp(8))
         }
 
@@ -685,7 +685,7 @@ class MainActivity : Activity(), UiHook {
         // then wraps the text with no limit on the number of lines.
         val msgTv = TextView(this).apply {
             text = item.text
-            textSize = 15f
+            textSize = TEXT_SIZES[core.textSizeIdx].second
             setTextColor(if (out) t.outT else t.inT)
             maxWidth = maxW
             maxLines = Int.MAX_VALUE
@@ -699,13 +699,22 @@ class MainActivity : Activity(), UiHook {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
-        col.addView(box)
+        // The box needs an explicit WRAP_CONTENT width. The default in a vertical
+        // layout is MATCH_PARENT, which shrank it to the width of the time label
+        // and cut the message off after a few characters.
+        col.addView(
+            box,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = if (out) Gravity.END else Gravity.START }
+        )
 
         val metaLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { gravity = if (out) Gravity.END else Gravity.START }
-        col.addView(
+        if (core.showTime) col.addView(
             TextView(this).apply {
                 text = formatStamp(item.ts) + (if (out) " ✓" else "")
                 textSize = 11f
@@ -933,7 +942,7 @@ class MainActivity : Activity(), UiHook {
         updateStatus()
         val l = core.lang
         subTv.text = I18n.header(l)
-        groupBadge.text = I18n.groupSummary(l, core.groupName, core.groupPass.isNotEmpty())
+        groupBadge.text = I18n.groupSummary(l, core.groupName, core.groupPass.isNotEmpty(), core.groupPlain)
         msg.hint = I18n.msgHint(l)
         sendTv.contentDescription = I18n.sendBtn(l)
         logoIv.contentDescription = "MeshChat"
@@ -954,10 +963,9 @@ class MainActivity : Activity(), UiHook {
             },
             plain(I18n.actionBtn(l, core.groupMode)),
             plain(I18n.copyBtn(l)),
-            "${I18n.menuTheme(l)}: ${theme().name}",
+            I18n.menuAppearance(l),
             "${I18n.menuLanguage(l)}: ${core.lang.label}",
-            plain(I18n.lockBtn(l, core.appLock)),
-            I18n.menuProfile(l)
+            plain(I18n.lockBtn(l, core.appLock))
         )
 
         dismissDialog()
@@ -968,70 +976,145 @@ class MainActivity : Activity(), UiHook {
                         core.updateGroupMode(!core.groupMode)
                         applyTexts()
                         switchModeView()
+                        if (core.groupMode && !core.groupReady()) groupDialog()
                     }
                     1 -> if (core.groupMode) groupDialog() else verifyDialog()
                     2 -> copyLast()
-                    3 -> themeDialog()
+                    3 -> appearanceDialog()
                     4 -> langDialog()
                     5 -> toggleLock()
-                    6 -> profileDialog()
                 }
             }
             .show()
     }
 
-    fun profileDialog() {
+    // All chat appearance settings on one screen, with a live preview.
+    fun appearanceDialog(scrollY: Int = 0) {
         if (locked || isFinishing || isDestroyed) return
+        val l = core.lang
         val t = theme()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(8))
+            setPadding(dp(20), dp(8), dp(20), dp(8))
         }
-        val row = LinearLayout(this).apply {
+        val scroller = ScrollView(this).apply { addView(box) }
+
+        // Applies a change and redraws this screen at the same scroll position.
+        fun changed(action: () -> Unit) {
+            val y = scroller.scrollY
+            action()
+            dismissDialog()
+            applyTheme()
+            appearanceDialog(y)
+        }
+
+        fun section(title: String) {
+            box.addView(TextView(this).apply {
+                text = title
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, dp(14), 0, dp(6))
+            })
+        }
+
+        fun newRow(): LinearLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        ACCENTS.forEachIndexed { i, (_, c) ->
-            val dot = View(this).apply {
-                background = ovalBg(c).apply {
-                    if (i == core.accentIdx) setStroke(dp(3), t.hdt)
-                }
-                setOnClickListener {
-                    core.setAccent(i)
-                    dismissDialog()
-                    applyTheme()
-                }
+        }.also { box.addView(it) }
+
+        fun chip(row: LinearLayout, label: String, selected: Boolean, action: () -> Unit) {
+            val chipView = TextView(this).apply {
+                text = label
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(10), dp(4), dp(10))
+                setTextColor(if (selected) t.accT else t.inT)
+                background = roundBg(if (selected) t.acc else t.field, 10, 10, 10, 10)
+                setOnClickListener { action() }
             }
-            val lp = LinearLayout.LayoutParams(dp(34), dp(34))
-            lp.setMargins(dp(4), dp(4), dp(4), dp(4))
-            row.addView(dot, lp)
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            lp.setMargins(dp(3), 0, dp(3), 0)
+            row.addView(chipView, lp)
         }
-        box.addView(row)
+
+        section(I18n.preview(l))
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundBg(t.bgc, 10, 10, 10, 10)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            addView(bubbleView(ChatItem(kind = 1, who = "MeshChat", text = I18n.sampleIn(l))))
+            addView(bubbleView(ChatItem(kind = 2, who = "", text = I18n.sampleOut(l))))
+        })
+
+        section(I18n.textSize(l))
+        newRow().let { row ->
+            TEXT_SIZES.forEachIndexed { i, (label, _) ->
+                chip(row, label, i == core.textSizeIdx) { changed { core.setChatStyle(sizeIdx = i) } }
+            }
+        }
+
+        section(I18n.bubbleShape(l))
+        newRow().let { row ->
+            chip(row, I18n.shapeFlat(l), !core.roundBubbles) { changed { core.setChatStyle(round = false) } }
+            chip(row, I18n.shapeRound(l), core.roundBubbles) { changed { core.setChatStyle(round = true) } }
+        }
+
+        section(I18n.timeLabel(l))
+        newRow().let { row ->
+            chip(row, I18n.show(l), core.showTime) { changed { core.setChatStyle(time = true) } }
+            chip(row, I18n.hide(l), !core.showTime) { changed { core.setChatStyle(time = false) } }
+        }
+
+        section(I18n.menuTheme(l))
+        newRow().let { row ->
+            THEMES.forEachIndexed { i, theme ->
+                chip(row, theme.name, i == core.themeIdx) { changed { core.setTheme(i) } }
+            }
+        }
+
+        section(I18n.accentColor(l))
+        newRow().let { row ->
+            ACCENTS.forEachIndexed { i, (_, c) ->
+                val dot = View(this).apply {
+                    background = ovalBg(c).apply {
+                        if (i == core.accentIdx) setStroke(dp(3), t.tm)
+                    }
+                    contentDescription = ACCENTS[i].first
+                    setOnClickListener { changed { core.setAccent(i) } }
+                }
+                // Equal-width cells keep all colors visible on narrow screens.
+                val cell = FrameLayout(this).apply {
+                    addView(dot, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+                }
+                row.addView(cell, LinearLayout.LayoutParams(0, dp(40), 1f))
+            }
+        }
+        newRow().let { row ->
+            chip(row, I18n.defaultChip(l), core.accentIdx !in ACCENTS.indices) { changed { core.setAccent(-1) } }
+        }
+
+        section(I18n.photo(l))
+        newRow().let { row ->
+            chip(row, I18n.change(l), false) {
+                dismissDialog()
+                pickPhoto()
+            }
+            chip(row, I18n.remove(l), false) { changed { removeAvatar() } }
+        }
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle(I18n.menuProfile(core.lang))
-            .setView(box)
-            .setPositiveButton("CHANGE PHOTO") { _, _ -> pickPhoto() }
-            .setNegativeButton("REMOVE PHOTO") { _, _ -> removeAvatar() }
-            .setNeutralButton("DEFAULT COLOR") { _, _ ->
+            .setTitle(I18n.menuAppearance(l))
+            .setView(scroller)
+            .setPositiveButton("OK", null)
+            .setNeutralButton(I18n.reset(l)) { _, _ ->
+                core.setChatStyle(DEFAULT_TEXT_SIZE, round = false, time = true)
+                core.setTheme(0)
                 core.setAccent(-1)
                 applyTheme()
+                appearanceDialog()
             }
             .show()
-    }
-
-    fun themeDialog() {
-        if (locked || isFinishing || isDestroyed) return
-        val names = THEMES.map { it.name }.toTypedArray()
-        dismissDialog()
-        activeDialog = AlertDialog.Builder(this)
-            .setTitle(I18n.menuTheme(core.lang))
-            .setItems(names) { _, i ->
-                core.setTheme(i)
-                applyTheme()
-            }
-            .show()
+        scroller.post { scroller.scrollTo(0, scrollY) }
     }
 
     fun langDialog() {
@@ -1051,6 +1134,7 @@ class MainActivity : Activity(), UiHook {
             .setItems(names) { _, i ->
                 core.updateLang(Lang.entries.getOrElse(i) { Lang.EN })
                 applyTexts()
+                refreshContacts()
             }
             .show()
     }
@@ -1113,10 +1197,11 @@ class MainActivity : Activity(), UiHook {
     fun refreshContacts() {
         updateStatus()
         val t = theme()
-        val p = spin.selectedItemPosition
-        val names = synchronized(core.contacts) {
-            core.contacts.keys.map { core.label(it) }
-        }
+        // Keep the selection by key, never by position: the list can change.
+        val previous = selectedKey()
+        val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
+        spinKeys = keys
+        val names = listOf(I18n.pickContact(core.lang)) + keys.map { core.label(it) }
         spin.adapter = object : ArrayAdapter<String>(
             this@MainActivity,
             android.R.layout.simple_spinner_dropdown_item,
@@ -1134,16 +1219,12 @@ class MainActivity : Activity(), UiHook {
                     setBackgroundColor(t.bar)
                 }
         }
-        if (p in names.indices) {
-            spin.setSelection(p)
-        }
+        // Position 0 is the placeholder; it is used if the selected contact is gone.
+        spin.setSelection(keys.indexOf(previous) + 1)
     }
 
-    fun selectedKey(): String? {
-        val i = spin.selectedItemPosition
-        val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
-        return if (i in keys.indices) keys[i] else null
-    }
+    // The list shown on screen, not the live contact map, defines the positions.
+    fun selectedKey(): String? = spinKeys.getOrNull(spin.selectedItemPosition - 1)
 
     fun verifyDialog() {
         if (locked || isFinishing || isDestroyed) return
@@ -1153,14 +1234,16 @@ class MainActivity : Activity(), UiHook {
             return
         }
         val nm = synchronized(core.contacts) { core.contacts[k] } ?: "?"
-        val ok = k in core.verified
+        val ok = synchronized(core.verified) { k in core.verified }
+        val me = core.identityOrNull() ?: return
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle(nm)
+            .setTitle(displayName(nm))
             .setMessage(
-                "Fingerprint:\n${fpFull(ub(k))}\n\nSelf:\n${fpFull(core.ident.bundle)}\n\n" +
-                    "ID: ${fpShort(k)} (${I18n.verifiedTag(core.lang, ok)})"
+                "${I18n.contactFingerprint(core.lang)}:\n${fingerprint(k)}\n\n" +
+                    "${I18n.myFingerprint(core.lang)}:\n${fingerprint(b64(me.pubDer))}\n\n" +
+                    I18n.verifiedTag(core.lang, ok)
             )
             .setPositiveButton(if (ok) "UNVERIFY" else "VERIFY ✓") { _, _ ->
                 core.setVerified(k, !ok)
@@ -1189,8 +1272,13 @@ class MainActivity : Activity(), UiHook {
             }
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        val plainBox = CheckBox(this).apply {
+            text = I18n.noEncryption(core.lang)
+            isChecked = core.groupPlain
+        }
         box.addView(nameInp)
         box.addView(passInp)
+        box.addView(plainBox)
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
@@ -1198,15 +1286,16 @@ class MainActivity : Activity(), UiHook {
             .setView(box)
             .setPositiveButton("OK") { _, _ ->
                 val rawName = nameInp.text.toString().take(MAX_GROUP_NAME_LEN)
-                val nn = core.cleanName(rawName).ifEmpty { "mesh-room" }
+                val nn = cleanName(rawName).ifEmpty { "mesh-room" }
                 val enteredPass = passInp.text.toString()
-                val finalPass = if (enteredPass.isEmpty() && core.groupPass.isNotEmpty()) {
+                // A blank field keeps the current passphrase only for the same room.
+                val finalPass = if (enteredPass.isEmpty() && nn == core.groupName) {
                     core.groupPass
                 } else {
                     enteredPass
                 }
                 passInp.text.clear()
-                if (core.setGroup(nn, finalPass)) {
+                if (core.setGroup(nn, finalPass, plainBox.isChecked)) {
                     applyTexts()
                 }
             }
@@ -1214,11 +1303,6 @@ class MainActivity : Activity(), UiHook {
                 passInp.text.clear()
             }
             .show()
-    }
-
-    private fun cancelSendGuard() {
-        sendGuardRunnable?.let { mainHandler.removeCallbacks(it) }
-        sendGuardRunnable = null
     }
 
     private fun setSendingState(active: Boolean) {
@@ -1239,20 +1323,12 @@ class MainActivity : Activity(), UiHook {
         val tk = if (core.groupMode) null else selectedKey()
         setSendingState(true)
 
-        cancelSendGuard()
-        val guard = Runnable {
-            if (sending) {
-                setSendingState(false)
-            }
-        }
-        sendGuardRunnable = guard
-        mainHandler.postDelayed(guard, SEND_GUARD_MS)
-
-        core.send(t, tk) {
-            cancelSendGuard()
+        // send() always calls back, so the button is re-enabled there.
+        core.send(t, tk) { queued ->
             runOnUiThread {
                 setSendingState(false)
-                if (!isFinishing && !isDestroyed) {
+                // Keep the text if sending failed or the user has since edited it.
+                if (queued && !isFinishing && !isDestroyed && msg.text.toString().trim() == t) {
                     msg.text.clear()
                     msg.requestFocus()
                 }

@@ -2,377 +2,22 @@ package com.example.meshchat
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMExtractor
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMGenerator
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMKeyGenerationParameters
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMKeyPairGenerator
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMParameters
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMPrivateKeyParameters
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMPublicKeyParameters
-import java.io.ByteArrayOutputStream
 import java.security.KeyFactory
-import java.security.KeyPair
-import java.security.KeyPairGenerator
 import java.security.KeyStore
-import java.security.MessageDigest
-import java.security.PrivateKey
-import java.security.SecureRandom
-import java.security.Signature
-import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
-import java.security.spec.X509EncodedKeySpec
 import java.util.LinkedHashMap
 import java.util.LinkedHashSet
 import javax.crypto.Cipher
-import javax.crypto.KeyAgreement
 import javax.crypto.KeyGenerator
-import javax.crypto.Mac
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
-
-data class IdentityBundle(
-    val priv: PrivateKey,
-    val pubDer: ByteArray,
-    val bundle: ByteArray,
-    val kemPriv: MLKEMPrivateKeyParameters,
-    val kemPub: ByteArray
-)
-
-// Result of opening a direct message whose signature is valid.
-class DirectMsg(val text: String, val senderDer: ByteArray)
-
-object MeshCrypto {
-    // OWASP's current recommendation for PBKDF2-HMAC-SHA256 is 600,000 iterations.
-    // The first key derivation for a room can take a few seconds on slow phones.
-    private const val GROUP_PBKDF2_ITER = 600_000
-    private const val MSG_SIG_TAG = "meshchat-msg-v2"
-
-    // Direct packet ID length (bytes) and the accepted age window for direct
-    // messages. The timestamp is signed, so a recorded packet cannot be replayed
-    // outside this window; inside it, the dedupe cache rejects repeats.
-    const val PKT_ID_LEN = 8
-    private const val MAX_AGE_MS = 12L * 60 * 60 * 1000
-    private const val MAX_FUTURE_MS = 10L * 60 * 1000
-    private const val PUB_SIG_TAG = "meshchat-pub-v1"
-    private const val GRP_SIG_TAG = "meshchat-grp-v2"
-
-    // ML-KEM-768 sizes (FIPS 203).
-    const val KEM_PUB_LEN = 1184
-    const val KEM_CT_LEN = 1088
-
-    fun newKeys(): KeyPair =
-        KeyPairGenerator.getInstance("EC").apply {
-            initialize(ECGenParameterSpec("secp256r1"))
-        }.generateKeyPair()
-
-    // ---------- ML-KEM ----------
-
-    fun newKemKeys(): Pair<MLKEMPrivateKeyParameters, MLKEMPublicKeyParameters> {
-        val gen = MLKEMKeyPairGenerator()
-        gen.init(MLKEMKeyGenerationParameters(SecureRandom(), MLKEMParameters.ml_kem_768))
-        val kp = gen.generateKeyPair()
-        return Pair(
-            kp.private as MLKEMPrivateKeyParameters,
-            kp.public as MLKEMPublicKeyParameters
-        )
-    }
-
-    fun kemPrivFromBytes(b: ByteArray): MLKEMPrivateKeyParameters =
-        MLKEMPrivateKeyParameters(MLKEMParameters.ml_kem_768, b)
-
-    fun kemPubFromBytes(b: ByteArray): MLKEMPublicKeyParameters =
-        MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, b)
-
-    // ---------- PUB and GRP frame signatures ----------
-
-    private fun pubSigInput(name: String, ecDer: ByteArray, kemPub: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream()
-        putBlock(out, PUB_SIG_TAG.toByteArray(Charsets.UTF_8))
-        putBlock(out, name.toByteArray(Charsets.UTF_8))
-        putBlock(out, ecDer)
-        putBlock(out, kemPub)
-        return out.toByteArray()
-    }
-
-    private fun grpSigInput(senderDer: ByteArray, room: String, body: String, ts: Long): ByteArray {
-        val out = ByteArrayOutputStream()
-        putBlock(out, GRP_SIG_TAG.toByteArray(Charsets.UTF_8))
-        putBlock(out, senderDer)
-        putBlock(out, room.toByteArray(Charsets.UTF_8))
-        putBlock(out, body.toByteArray(Charsets.UTF_8))
-        putBlock(out, longToBytes(ts))
-        return out.toByteArray()
-    }
-
-    // True if a (signed) timestamp is inside the accepted window.
-    fun timestampFresh(ts: Long): Boolean {
-        val now = System.currentTimeMillis()
-        return ts <= now + MAX_FUTURE_MS && ts >= now - MAX_AGE_MS
-    }
-
-    private fun signData(priv: PrivateKey, data: ByteArray): ByteArray {
-        val s = Signature.getInstance("SHA256withECDSA")
-        s.initSign(priv)
-        s.update(data)
-        return s.sign()
-    }
-
-    private fun verifyData(pubDer: ByteArray, data: ByteArray, sig: ByteArray): Boolean =
-        try {
-            val pub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pubDer))
-            val v = Signature.getInstance("SHA256withECDSA")
-            v.initVerify(pub)
-            v.update(data)
-            v.verify(sig)
-        } catch (_: Exception) {
-            false
-        }
-
-    fun signPub(priv: PrivateKey, name: String, ecDer: ByteArray, kemPub: ByteArray): ByteArray =
-        signData(priv, pubSigInput(name, ecDer, kemPub))
-
-    fun verifyPub(name: String, ecDer: ByteArray, kemPub: ByteArray, sig: ByteArray): Boolean =
-        verifyData(ecDer, pubSigInput(name, ecDer, kemPub), sig)
-
-    fun signGroup(priv: PrivateKey, senderDer: ByteArray, room: String, body: String, ts: Long): ByteArray =
-        signData(priv, grpSigInput(senderDer, room, body, ts))
-
-    fun verifyGroup(senderDer: ByteArray, room: String, body: String, ts: Long, sig: ByteArray): Boolean =
-        verifyData(senderDer, grpSigInput(senderDer, room, body, ts), sig)
-
-    // ---------- hybrid key derivation ----------
-
-    private fun hmac(key: ByteArray, data: ByteArray): ByteArray {
-        val m = Mac.getInstance("HmacSHA256")
-        m.init(SecretKeySpec(key, "HmacSHA256"))
-        return m.doFinal(data)
-    }
-
-    private fun ecdhSecret(priv: PrivateKey, pubDer: ByteArray): ByteArray {
-        val pub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pubDer))
-        val ka = KeyAgreement.getInstance("ECDH")
-        ka.init(priv)
-        ka.doPhase(pub, true)
-        return ka.generateSecret()
-    }
-
-    // HKDF-SHA256: the AES key is derived from the ECDH secret + the ML-KEM secret.
-    // It stays safe as long as either one remains unbroken.
-    private fun deriveHybridAes(
-        ecdh: ByteArray,
-        kem: ByteArray,
-        ephPub: ByteArray,
-        kemCt: ByteArray
-    ): SecretKeySpec {
-        val prk = hmac("meshchat-hybrid-v2".toByteArray(Charsets.UTF_8), ecdh + kem)
-        val info = "meshchat-aes-v2".toByteArray(Charsets.UTF_8) + ephPub + kemCt + byteArrayOf(1)
-        return SecretKeySpec(hmac(prk, info), "AES")
-    }
-
-    // ---------- length-prefixed block helpers (2 bytes) ----------
-
-    private fun putBlock(out: ByteArrayOutputStream, b: ByteArray) {
-        out.write((b.size shr 8) and 0xFF)
-        out.write(b.size and 0xFF)
-        out.write(b)
-    }
-
-    private fun readBlock(buf: ByteArray, pos: IntArray): ByteArray? {
-        if (pos[0] + 2 > buf.size) return null
-        val n = ((buf[pos[0]].toInt() and 0xFF) shl 8) or (buf[pos[0] + 1].toInt() and 0xFF)
-        pos[0] += 2
-        if (n < 0 || pos[0] + n > buf.size) return null
-        val r = buf.copyOfRange(pos[0], pos[0] + n)
-        pos[0] += n
-        return r
-    }
-
-    private fun longToBytes(v: Long): ByteArray =
-        ByteArray(8) { i -> (v shr (56 - 8 * i)).toByte() }
-
-    private fun bytesToLong(b: ByteArray): Long {
-        var v = 0L
-        for (x in b) v = (v shl 8) or (x.toLong() and 0xFF)
-        return v
-    }
-
-    // Signed data: bound to the packet ID, recipient, sender, message body and time.
-    private fun sigInput(
-        id: ByteArray,
-        recipDer: ByteArray,
-        senderDer: ByteArray,
-        body: ByteArray,
-        ts: ByteArray
-    ): ByteArray {
-        val out = ByteArrayOutputStream()
-        putBlock(out, MSG_SIG_TAG.toByteArray(Charsets.UTF_8))
-        putBlock(out, id)
-        putBlock(out, recipDer)
-        putBlock(out, senderDer)
-        putBlock(out, body)
-        putBlock(out, ts)
-        return out.toByteArray()
-    }
-
-    // Packet format: id|ttl|ephPub|kemCt|iv|ct
-    fun wrap(
-        text: String,
-        recipDer: ByteArray,
-        recipKemPub: ByteArray,
-        senderPriv: PrivateKey,
-        senderPubDer: ByteArray,
-        ttl: Int = 6
-    ): String {
-        val eph = newKeys()
-        val rnd = SecureRandom()
-        val iv = ByteArray(12).also { rnd.nextBytes(it) }
-        val id = ByteArray(PKT_ID_LEN).also { rnd.nextBytes(it) }
-        val body = text.toByteArray(Charsets.UTF_8)
-        val tsBytes = longToBytes(System.currentTimeMillis())
-
-        val signer = Signature.getInstance("SHA256withECDSA")
-        signer.initSign(senderPriv)
-        signer.update(sigInput(id, recipDer, senderPubDer, body, tsBytes))
-        val sig = signer.sign()
-
-        val inner = ByteArrayOutputStream()
-        putBlock(inner, senderPubDer)
-        putBlock(inner, sig)
-        putBlock(inner, body)
-        putBlock(inner, tsBytes)
-        val innerBytes = inner.toByteArray()
-
-        val padSizes = listOf(256, 512, 2048, 4096)
-        val size = padSizes.firstOrNull { it >= innerBytes.size } ?: innerBytes.size
-        val pad = innerBytes.copyOf(size)
-
-        val ephPubEnc = eph.public.encoded
-        val ecdh = ecdhSecret(eph.private, recipDer)
-        val enc = MLKEMGenerator(rnd).generateEncapsulated(kemPubFromBytes(recipKemPub))
-        val kemCt = enc.encapsulation
-        val aes = deriveHybridAes(ecdh, enc.secret, ephPubEnc, kemCt)
-
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, aes, GCMParameterSpec(128, iv))
-        val ct = cipher.doFinal(pad)
-        return listOf(
-            b64(id),
-            ttl.coerceIn(1, 16).toString(),
-            b64(ephPubEnc),
-            b64(kemCt),
-            b64(iv),
-            b64(ct)
-        ).joinToString("|")
-    }
-
-    fun open(
-        line: String,
-        priv: PrivateKey,
-        kemPriv: MLKEMPrivateKeyParameters,
-        myPubDer: ByteArray
-    ): DirectMsg? {
-        return try {
-            val p = line.split("|")
-            if (p.size != 6) return null
-            val idBytes = ub(p[0])
-            val ephPub = ub(p[2])
-            val kemCt = ub(p[3])
-            val iv = ub(p[4])
-            val ct = ub(p[5])
-            if (idBytes.size != PKT_ID_LEN || ephPub.isEmpty() || kemCt.size != KEM_CT_LEN ||
-                iv.size != 12 || ct.isEmpty()
-            ) return null
-
-            val ecdh = ecdhSecret(priv, ephPub)
-            val kemSecret = MLKEMExtractor(kemPriv).extractSecret(kemCt)
-            val aes = deriveHybridAes(ecdh, kemSecret, ephPub, kemCt)
-
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, aes, GCMParameterSpec(128, iv))
-            val pt = cipher.doFinal(ct)
-
-            val pos = intArrayOf(0)
-            val senderDer = readBlock(pt, pos) ?: return null
-            val sig = readBlock(pt, pos) ?: return null
-            val body = readBlock(pt, pos) ?: return null
-            val tsBytes = readBlock(pt, pos) ?: return null
-            if (tsBytes.size != 8) return null
-            if (senderDer.isEmpty() || senderDer.size > 200) return null
-            if (sig.isEmpty() || sig.size > 100) return null
-
-            val senderPub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(senderDer))
-            val verifier = Signature.getInstance("SHA256withECDSA")
-            verifier.initVerify(senderPub)
-            verifier.update(sigInput(idBytes, myPubDer, senderDer, body, tsBytes))
-            if (!verifier.verify(sig)) return null
-
-            // The timestamp is authenticated by the signature: reject stale or future packets.
-            val ts = bytesToLong(tsBytes)
-            val now = System.currentTimeMillis()
-            if (ts > now + MAX_FUTURE_MS || ts < now - MAX_AGE_MS) return null
-
-            DirectMsg(String(body, Charsets.UTF_8), senderDer)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    // ---------- group encryption ----------
-
-    // Manual PBKDF2-HMAC-SHA256 (one 32-byte block), safe to use on Android API 23+.
-    private fun pbkdf2(pass: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(pass, "HmacSHA256"))
-        mac.update(salt)
-        mac.update(byteArrayOf(0, 0, 0, 1))
-        var u = mac.doFinal()
-        val out = u.copyOf()
-        for (i in 1 until iterations) {
-            u = mac.doFinal(u)
-            for (j in out.indices) {
-                out[j] = (out[j].toInt() xor u[j].toInt()).toByte()
-            }
-        }
-        return out
-    }
-
-    fun deriveGroupKey(name: String, pass: String): SecretKeySpec {
-        val salt = MessageDigest.getInstance("SHA-256")
-            .digest("meshchat-grp-v2:$name".toByteArray(Charsets.UTF_8))
-        val raw = pbkdf2(pass.toByteArray(Charsets.UTF_8), salt, GROUP_PBKDF2_ITER)
-        return SecretKeySpec(raw, "AES")
-    }
-
-    fun groupSeal(key: SecretKeySpec, room: String, text: String): String {
-        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
-        cipher.updateAAD(room.toByteArray(Charsets.UTF_8))
-        val ct = cipher.doFinal(text.toByteArray(Charsets.UTF_8))
-        return b64(iv + ct)
-    }
-
-    fun groupOpen(key: SecretKeySpec, room: String, blob: String): String? {
-        return try {
-            val raw = ub(blob)
-            if (raw.size < 12 + 16 + 1) return null
-            val iv = raw.copyOfRange(0, 12)
-            val ct = raw.copyOfRange(12, raw.size)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-            cipher.updateAAD(room.toByteArray(Charsets.UTF_8))
-            String(cipher.doFinal(ct), Charsets.UTF_8)
-        } catch (_: Exception) {
-            null
-        }
-    }
-}
 
 class Core private constructor(private val appCtx: Context) {
     private val prefs: SharedPreferences = appCtx.getSharedPreferences("meshchat_prefs", Context.MODE_PRIVATE)
@@ -400,27 +45,25 @@ class Core private constructor(private val appCtx: Context) {
     // Each contact's PUB frame signature (base64), so it can be forwarded to other devices.
     private val pubSigs = LinkedHashMap<String, String>()
     val verified = LinkedHashSet<String>()
-    private val relayStore = LinkedHashMap<String, String>()
+    private val pubTimes = LinkedHashMap<String, Long>()
+    private val relayStore = LinkedHashMap<String, RelayEntry>()
+
+    private class RelayEntry(val line: String, val expiresAt: Long)
 
     // Limits concurrent incoming Bluetooth connections.
     private val connSlots = java.util.concurrent.Semaphore(MAX_CONNS)
 
-    // Dedupe: store hashes of messages already processed (group and direct).
-    private val seenGroup = LinkedHashSet<String>()
-    private val seenDirect = LinkedHashSet<String>()
+    // Replay protection. Saved to preferences so it survives a restart.
+    private val seenGroup = ReplayCache(SEEN_MAX, SEEN_TTL_MS)
+    private val seenDirect = ReplayCache(SEEN_MAX, SEEN_TTL_MS)
 
-    private fun firstSeenIn(set: LinkedHashSet<String>, text: String, limit: Int = 512): Boolean {
-        val id = b64(MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)))
-        synchronized(set) {
-            if (!set.add(id)) return false
-            while (set.size > limit) {
-                set.remove(set.first())
-            }
+    private fun firstSeen(cache: ReplayCache, prefKey: String, id: String): Boolean {
+        synchronized(cache) {
+            if (!cache.firstSeen(id)) return false
+            prefs.edit().putStringSet(prefKey, cache.export()).apply()
             return true
         }
     }
-
-    private fun firstSeenGroup(line: String): Boolean = firstSeenIn(seenGroup, line, DIRECT_SEEN_MAX)
 
     // Cache the group key so the expensive PBKDF2 is not repeated for every message.
     @Volatile
@@ -446,6 +89,10 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var groupPass: String = ""
 
+    // True only when the user explicitly chose a room without encryption.
+    @Volatile
+    var groupPlain: Boolean = false
+
     @Volatile
     var themeIdx: Int = 0
 
@@ -453,26 +100,46 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var accentIdx: Int = -1
 
+    // Index into TEXT_SIZES.
+    @Volatile
+    var textSizeIdx: Int = DEFAULT_TEXT_SIZE
+
+    @Volatile
+    var roundBubbles: Boolean = false
+
+    @Volatile
+    var showTime: Boolean = true
+
     @Volatile
     var lang: Lang = Lang.ID
 
     @Volatile
     var appLock: Boolean = false
 
-    @Volatile
-    private var meshRunning: Boolean = false
+    // One running mesh. stopMesh() ends it; startMesh() creates a new one.
+    private class MeshSession {
+        @Volatile
+        var active = true
+        var server: BluetoothServerSocket? = null
+        var thread: Thread? = null
+    }
 
-    @Volatile
-    private var stopRequested: Boolean = false
+    private var session: MeshSession? = null
 
     init {
         themeIdx = prefs.getInt("theme_idx", 0).coerceIn(0, THEMES.size - 1)
         accentIdx = prefs.getInt("accent_idx", -1)
+        textSizeIdx = prefs.getInt("text_size_idx", DEFAULT_TEXT_SIZE).coerceIn(0, TEXT_SIZES.size - 1)
+        roundBubbles = prefs.getBoolean("round_bubbles", false)
+        showTime = prefs.getBoolean("show_time", true)
         lang = runCatching { Lang.valueOf(prefs.getString("lang", Lang.ID.name) ?: Lang.ID.name) }
             .getOrDefault(Lang.ID)
         appLock = prefs.getBoolean("app_lock", false)
         groupMode = prefs.getBoolean("group_mode", false)
         groupName = cleanName(prefs.getString("group_name", "mesh-room") ?: "mesh-room").ifEmpty { "mesh-room" }
+        groupPlain = prefs.getBoolean("group_plain", false)
+        seenGroup.restore(prefs.getStringSet("seen_group", emptySet()).orEmpty())
+        seenDirect.restore(prefs.getStringSet("seen_direct", emptySet()).orEmpty())
         synchronized(verified) {
             prefs.getStringSet("verified_keys", emptySet())?.let { verified.addAll(it) }
         }
@@ -501,18 +168,24 @@ class Core private constructor(private val appCtx: Context) {
                     if (k.isNotEmpty() && v.isNotEmpty()) pubSigs[k] = v
                 }
             }
+            prefs.getStringSet("saved_pub_ts", emptySet())?.forEach { entry ->
+                val idx = entry.indexOf("::")
+                val ts = if (idx > 0) entry.substring(idx + 2).toLongOrNull() else null
+                if (ts != null) pubTimes[entry.substring(0, idx)] = ts
+            }
         }
     }
 
-    private fun getOrCreateWrapperKey(): SecretKey {
+    private fun existingWrapperKey(): SecretKey? {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val alias = "meshchat_id_wrap_v1"
-        val existing = ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry
-        if (existing != null) return existing.secretKey
+        return (ks.getEntry(WRAP_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+    }
 
+    private fun getOrCreateWrapperKey(): SecretKey {
+        existingWrapperKey()?.let { return it }
         val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         val spec = KeyGenParameterSpec.Builder(
-            alias,
+            WRAP_ALIAS,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -538,75 +211,63 @@ class Core private constructor(private val appCtx: Context) {
             val ct = ub(parts[1])
             if (iv.size != 12 || ct.isEmpty()) return null
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateWrapperKey(), GCMParameterSpec(128, iv))
+            val wrapper = existingWrapperKey() ?: return null
+            cipher.init(Cipher.DECRYPT_MODE, wrapper, GCMParameterSpec(128, iv))
             cipher.doFinal(ct)
         } catch (_: Exception) {
             null
         }
     }
 
+    // A new key is generated only when none was ever saved. If a saved key cannot
+    // be opened, this fails instead of silently replacing the identity; the next
+    // access tries again.
+    private fun loadOrCreateKey(
+        sealedName: String,
+        pubName: String,
+        generate: () -> Pair<ByteArray, ByteArray>
+    ): Pair<ByteArray, ByteArray> {
+        if (prefs.contains(sealedName) || prefs.contains(pubName)) {
+            val priv = prefs.getString(sealedName, null)?.let { unsealPrivKey(it) }
+            val pub = prefs.getString(pubName, null)?.let { ub(it) }
+            check(priv != null && pub != null && pub.isNotEmpty()) { "Cannot open saved key: $sealedName" }
+            return Pair(priv, pub)
+        }
+        val (priv, pub) = generate()
+        val saved = prefs.edit()
+            .putString(sealedName, sealPrivKey(priv))
+            .putString(pubName, b64(pub))
+            .commit()
+        check(saved) { "Cannot save key: $sealedName" }
+        return Pair(priv, pub)
+    }
+
     private fun loadOrCreateIdentity(): IdentityBundle {
-        // ----- EC key (identity + signatures) -----
-        val sealedPriv = prefs.getString("sealed_priv", null)
-        val pubStr = prefs.getString("pub_der", null)
-        var privBytes: ByteArray? = null
-        var pubBytes: ByteArray? = null
-
-        if (!sealedPriv.isNullOrEmpty() && !pubStr.isNullOrEmpty()) {
-            privBytes = unsealPrivKey(sealedPriv)
-            pubBytes = ub(pubStr)
-        }
-
-        val finalPriv: ByteArray
-        val finalPub: ByteArray
-        if (privBytes == null || pubBytes == null || pubBytes.isEmpty()) {
+        // EC key (identity and signatures)
+        val (ecPriv, ecPub) = loadOrCreateKey("sealed_priv", "pub_der") {
             val kp = MeshCrypto.newKeys()
-            finalPriv = kp.private.encoded ?: error("Failed to encode EC private key")
-            finalPub = kp.public.encoded ?: error("Failed to encode EC public key")
-            prefs.edit()
-                .putString("sealed_priv", sealPrivKey(finalPriv))
-                .putString("pub_der", b64(finalPub))
-                .apply()
-        } else {
-            finalPriv = privBytes
-            finalPub = pubBytes
+            Pair(kp.private.encoded, kp.public.encoded)
         }
-
-        // ----- ML-KEM-768 key (post-quantum key exchange) -----
-        val sealedKem = prefs.getString("sealed_kem_priv", null)
-        val kemPubStr = prefs.getString("kem_pub", null)
-        var kemPrivBytes: ByteArray? = null
-        var kemPubBytes: ByteArray? = null
-
-        if (!sealedKem.isNullOrEmpty() && !kemPubStr.isNullOrEmpty()) {
-            kemPrivBytes = unsealPrivKey(sealedKem)
-            kemPubBytes = ub(kemPubStr)
-        }
-
-        val kemPriv: MLKEMPrivateKeyParameters
-        val kemPub: ByteArray
-        if (kemPrivBytes == null || kemPubBytes == null || kemPubBytes.size != MeshCrypto.KEM_PUB_LEN) {
+        // ML-KEM-768 key (post-quantum key exchange)
+        val (kemPriv, kemPub) = loadOrCreateKey("sealed_kem_priv", "kem_pub") {
             val (kPriv, kPub) = MeshCrypto.newKemKeys()
-            kemPriv = kPriv
-            kemPub = kPub.encoded
-            prefs.edit()
-                .putString("sealed_kem_priv", sealPrivKey(kPriv.encoded))
-                .putString("kem_pub", b64(kemPub))
-                .apply()
-        } else {
-            kemPriv = MeshCrypto.kemPrivFromBytes(kemPrivBytes)
-            kemPub = kemPubBytes
+            Pair(kPriv.encoded, kPub.encoded)
         }
-
-        val privKey = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(finalPriv))
-        val digest = MessageDigest.getInstance("SHA-256").digest(finalPub)
+        check(kemPub.size == MeshCrypto.KEM_PUB_LEN) { "Saved ML-KEM key is damaged" }
         return IdentityBundle(
-            priv = privKey,
-            pubDer = finalPub,
-            bundle = digest,
-            kemPriv = kemPriv,
+            priv = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(ecPriv)),
+            pubDer = ecPub,
+            bundle = sha256(ecPub),
+            kemPriv = MeshCrypto.kemPrivFromBytes(kemPriv),
             kemPub = kemPub
         )
+    }
+
+    fun identityOrNull(): IdentityBundle? = try {
+        ident
+    } catch (_: Exception) {
+        say(I18n.identityError(lang), YEL)
+        null
     }
 
     fun say(text: String, tag: Int = GREEN) {
@@ -615,10 +276,13 @@ class Core private constructor(private val appCtx: Context) {
     }
 
     fun pushItem(item: ChatItem) {
-        synchronized(items) {
-            items.add(item)
-            while (items.size > 400) {
-                items.removeAt(0)
+        // System notices are only shown in the status line and are not kept.
+        if (item.kind != 0) {
+            synchronized(items) {
+                items.add(item)
+                while (items.size > 400) {
+                    items.removeAt(0)
+                }
             }
         }
         ui?.onItem(item)
@@ -627,17 +291,10 @@ class Core private constructor(private val appCtx: Context) {
     fun clearUnread() {
     }
 
-    fun cleanName(raw: String): String =
-        raw.replace("|", " ")
-            .replace("\n", " ")
-            .replace("\r", " ")
-            .trim()
-            .take(32)
-
     // Names are self-asserted by the sender, so unverified contacts also show their
     // key fingerprint. Only a verified contact (✓) can be trusted by name.
     fun label(key: String): String {
-        val name = synchronized(contacts) { contacts[key] }
+        val name = synchronized(contacts) { contacts[key] }?.let { displayName(it) }?.ifEmpty { null }
         val ok = synchronized(verified) { key in verified }
         return when {
             ok -> "${name ?: fpShort(key)} ✓"
@@ -646,23 +303,26 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    fun groupReady(): Boolean = groupPass.isNotEmpty() || groupPlain
+
     fun updateGroupMode(enabled: Boolean) {
         groupMode = enabled
         prefs.edit().putBoolean("group_mode", enabled).apply()
     }
 
-    fun setGroup(name: String, pass: String): Boolean {
+    fun setGroup(name: String, pass: String, plain: Boolean): Boolean {
         val clean = cleanName(name).ifEmpty { "mesh-room" }
-        if (pass.isNotEmpty() && pass.length < MIN_GROUP_PASS) {
+        if (!plain && pass.length < MIN_GROUP_PASS) {
             say("[!] Passphrase must be at least $MIN_GROUP_PASS characters", YEL)
             return false
         }
         groupName = clean
-        groupPass = pass
+        groupPass = if (plain) "" else pass
+        groupPlain = plain
         groupKeyCache = null
-        prefs.edit().putString("group_name", clean).apply()
+        prefs.edit().putString("group_name", clean).putBoolean("group_plain", plain).apply()
         say("[ok] Group: $clean", GREEN)
-        if (pass.isEmpty()) {
+        if (plain) {
             say("[!] No passphrase: group messages are NOT encrypted", YEL)
         }
         return true
@@ -677,6 +337,17 @@ class Core private constructor(private val appCtx: Context) {
     fun setAccent(idx: Int) {
         accentIdx = idx
         prefs.edit().putInt("accent_idx", idx).apply()
+    }
+
+    fun setChatStyle(sizeIdx: Int = textSizeIdx, round: Boolean = roundBubbles, time: Boolean = showTime) {
+        textSizeIdx = sizeIdx.coerceIn(0, TEXT_SIZES.size - 1)
+        roundBubbles = round
+        showTime = time
+        prefs.edit()
+            .putInt("text_size_idx", textSizeIdx)
+            .putBoolean("round_bubbles", round)
+            .putBoolean("show_time", time)
+            .apply()
     }
 
     fun updateLang(newLang: Lang) {
@@ -698,104 +369,121 @@ class Core private constructor(private val appCtx: Context) {
     }
 
     // A contact is accepted only if its PUB frame is signed by the owner's EC key.
-    fun learnContact(key: String, rawName: String, kemKey: String, sigB64: String) {
-        val cleanKey = key.trim()
-        if (cleanKey.isEmpty() || cleanKey == b64(ident.pubDer)) return
+    // An announcement that is not newer than the stored one is ignored.
+    fun learnContact(key: String, rawName: String, kemKey: String, ts: Long, sigB64: String) {
+        val me = identityOrNull() ?: return
+        if (!isCanonicalB64(key) || !isCanonicalB64(kemKey) || !isCanonicalB64(sigB64)) return
+        if (key == b64(me.pubDer)) return
 
         // The name must already be clean, exactly as the sender signed it.
         if (rawName.isEmpty() || rawName != cleanName(rawName)) return
+        if (ts > System.currentTimeMillis() + MeshCrypto.MAX_FUTURE_MS) return
 
         val kemBytes = ub(kemKey)
         if (kemBytes.size != MeshCrypto.KEM_PUB_LEN) return
-        val ecDer = ub(cleanKey)
+        val ecDer = ub(key)
         val sig = ub(sigB64)
         if (ecDer.isEmpty() || ecDer.size > 200) return
         if (sig.isEmpty() || sig.size > 100) return
-        if (!MeshCrypto.verifyPub(rawName, ecDer, kemBytes, sig)) return
+        val known = synchronized(contacts) { pubTimes[key] }
+        if (known != null && ts <= known) return
+        if (!MeshCrypto.verifyPub(rawName, ecDer, kemBytes, ts, sig)) return
 
-        val name = rawName
         val changed = synchronized(contacts) {
+            val latest = pubTimes[key]
+            if (latest != null && ts <= latest) return
             // Bounded contact list: when full, evict the oldest unverified contact.
             // Verified contacts are never evicted; if none can be evicted, drop the new one.
-            if (!contacts.containsKey(cleanKey) && contacts.size >= MAX_CONTACTS) {
+            if (!contacts.containsKey(key) && contacts.size >= MAX_CONTACTS) {
                 val victim = contacts.keys.firstOrNull { k -> synchronized(verified) { k !in verified } }
-                    ?: return@synchronized false
+                    ?: return
                 contacts.remove(victim)
                 kemKeys.remove(victim)
                 pubSigs.remove(victim)
+                pubTimes.remove(victim)
             }
-            val prevName = contacts[cleanKey]
-            val prevKem = kemKeys[cleanKey]
-            val prevSig = pubSigs[cleanKey]
-            contacts[cleanKey] = name
-            kemKeys[cleanKey] = kemKey
-            pubSigs[cleanKey] = sigB64
-            if (prevName != name || prevKem != kemKey || prevSig == null) {
-                prefs.edit()
-                    .putStringSet("saved_contacts", contacts.map { "${it.key}::${it.value}" }.toSet())
-                    .putStringSet("saved_kem", kemKeys.map { "${it.key}::${it.value}" }.toSet())
-                    .putStringSet("saved_sig", pubSigs.map { "${it.key}::${it.value}" }.toSet())
-                    .apply()
-                true
-            } else {
-                false
-            }
+            val differs = contacts[key] != rawName || kemKeys[key] != kemKey
+            contacts[key] = rawName
+            kemKeys[key] = kemKey
+            pubSigs[key] = sigB64
+            pubTimes[key] = ts
+            prefs.edit()
+                .putStringSet("saved_contacts", contacts.map { "${it.key}::${it.value}" }.toSet())
+                .putStringSet("saved_kem", kemKeys.map { "${it.key}::${it.value}" }.toSet())
+                .putStringSet("saved_sig", pubSigs.map { "${it.key}::${it.value}" }.toSet())
+                .putStringSet("saved_pub_ts", pubTimes.map { "${it.key}::${it.value}" }.toSet())
+                .apply()
+            differs
         }
         if (changed) {
             ui?.onContacts()
-            say("[+] Contact: $name", GREEN)
+            say("[+] Contact: ${displayName(rawName)}", GREEN)
         }
     }
 
-    fun send(text: String, targetKey: String?, onDone: () -> Unit) {
+    // onDone(true) only when the message was queued, so the UI keeps the text otherwise.
+    fun send(text: String, targetKey: String?, onDone: (Boolean) -> Unit) {
         Thread {
+            var queued = false
             try {
-                val payload = text.toByteArray(Charsets.UTF_8)
-                if (payload.size > MAX_BYTES) {
-                    say("[!] Message exceeds the $MAX_BYTES byte limit", YEL)
-                    return@Thread
-                }
-
-                if (groupMode) {
-                    val room = groupName
-                    val pass = groupPass
-                    val body = if (pass.isNotEmpty()) {
-                        "E:" + MeshCrypto.groupSeal(groupKeyFor(room, pass), room, text)
-                    } else {
-                        "P:" + b64(payload)
-                    }
-                    val ts = System.currentTimeMillis()
-                    val sig = MeshCrypto.signGroup(ident.priv, ident.pubDer, room, body, ts)
-                    val frame = "GRP|${b64(ident.pubDer)}|$room|$ts|$body|${b64(sig)}"
-                    putRelay(frame)
-                    firstSeenGroup(frame)
-                    val who = if (pass.isNotEmpty()) "$room 🔒" else room
-                    pushItem(ChatItem(kind = 2, who = who, text = text, tag = GREEN))
-                    return@Thread
-                }
-
-                val recip = targetKey ?: return@Thread
-                val recipDer = ub(recip)
-                if (recipDer.isEmpty()) {
-                    say("[!] Invalid recipient key", YEL)
-                    return@Thread
-                }
-
-                val recipKem = synchronized(contacts) { kemKeys[recip] }?.let { ub(it) }
-                if (recipKem == null || recipKem.size != MeshCrypto.KEM_PUB_LEN) {
-                    say("[!] Contact has not sent an ML-KEM key yet (both phones must run the latest version)", YEL)
-                    return@Thread
-                }
-
-                val wrapped = MeshCrypto.wrap(text, recipDer, recipKem, ident.priv, ident.pubDer, ttl = 6)
-                putRelay(wrapped, relayKey(wrapped))
-                pushItem(ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN))
+                queued = queueMessage(text, targetKey)
             } catch (e: Exception) {
                 say("[!] Send failed: ${e.message}", YEL)
             } finally {
-                onDone()
+                onDone(queued)
             }
         }.start()
+    }
+
+    private fun queueMessage(text: String, targetKey: String?): Boolean {
+        val payload = text.toByteArray(Charsets.UTF_8)
+        if (payload.size > MAX_BYTES) {
+            say("[!] Message exceeds the $MAX_BYTES byte limit", YEL)
+            return false
+        }
+        val me = identityOrNull() ?: return false
+
+        if (groupMode) {
+            val room = groupName
+            val pass = groupPass
+            if (pass.isEmpty() && !groupPlain) {
+                say("[!] ${I18n.needPass(lang)}", YEL)
+                return false
+            }
+            val body = if (pass.isNotEmpty()) {
+                "E:" + MeshCrypto.groupSeal(groupKeyFor(room, pass), room, text)
+            } else {
+                "P:" + b64(payload)
+            }
+            val ts = System.currentTimeMillis()
+            val sig = MeshCrypto.signGroup(me.priv, me.pubDer, room, body, ts)
+            val frame = "GRP|${b64(me.pubDer)}|$room|$ts|$body|${b64(sig)}"
+            val id = groupId(me.pubDer, room, ts, body)
+            putRelay(id, frame)
+            firstSeen(seenGroup, "seen_group", id)
+            val who = if (pass.isNotEmpty()) "$room 🔒" else room
+            pushItem(ChatItem(kind = 2, who = who, text = text, tag = GREEN))
+            return true
+        }
+
+        if (targetKey == null) {
+            say(I18n.needInput(lang), YEL)
+            return false
+        }
+        val recipDer = ub(targetKey)
+        if (recipDer.isEmpty()) {
+            say("[!] Invalid recipient key", YEL)
+            return false
+        }
+        val recipKem = synchronized(contacts) { kemKeys[targetKey] }?.let { ub(it) }
+        if (recipKem == null || recipKem.size != MeshCrypto.KEM_PUB_LEN) {
+            say("[!] Contact has not sent an ML-KEM key yet (both phones must run the latest version)", YEL)
+            return false
+        }
+        val wrapped = MeshCrypto.wrap(text, recipDer, recipKem, me.priv, me.pubDer, ttl = 6)
+        putRelay(relayKey(wrapped) ?: return false, wrapped)
+        pushItem(ChatItem(kind = 2, who = label(targetKey), text = text, tag = GREEN))
+        return true
     }
 
     // Dedupe key for direct packets: everything except the TTL. A forged packet that
@@ -804,22 +492,37 @@ class Core private constructor(private val appCtx: Context) {
         val p = line.split("|")
         if (p.size != 6) return null
         val joined = "${p[0]}|${p[2]}|${p[3]}|${p[4]}|${p[5]}"
-        return b64(MessageDigest.getInstance("SHA-256").digest(joined.toByteArray(Charsets.UTF_8)))
+        return b64(sha256(joined.toByteArray(Charsets.UTF_8)))
     }
 
-    private fun putRelay(line: String, customId: String? = null) {
-        val id = customId ?: fpShort(b64(MessageDigest.getInstance("SHA-256").digest(line.toByteArray(Charsets.UTF_8))))
-        synchronized(relayStore) {
-            relayStore[id] = line
-            while (relayStore.size > 256) {
-                val firstKey = relayStore.keys.firstOrNull() ?: break
-                relayStore.remove(firstKey)
-            }
+    // Identifies a group message by its signed content, not by how it was encoded.
+    private fun groupId(sender: ByteArray, room: String, ts: Long, body: String): String =
+        contentId(
+            sender,
+            room.toByteArray(Charsets.UTF_8),
+            ts.toString().toByteArray(Charsets.UTF_8),
+            body.toByteArray(Charsets.UTF_8)
+        )
+
+    // Adds a packet to the relay queue. False if it is already there.
+    private fun putRelay(id: String, line: String): Boolean = synchronized(relayStore) {
+        pruneRelay()
+        if (relayStore.containsKey(id)) return@synchronized false
+        relayStore[id] = RelayEntry(line, System.currentTimeMillis() + SEEN_TTL_MS)
+        while (relayStore.size > 256) {
+            relayStore.remove(relayStore.keys.first())
         }
+        true
+    }
+
+    // Caller must hold the relayStore lock.
+    private fun pruneRelay() {
+        val now = System.currentTimeMillis()
+        relayStore.values.removeAll { it.expiresAt <= now }
     }
 
     // GRP|ecKey|room|timestamp|body|signature
-    private fun handleGroupLine(line: String, p: List<String>) {
+    private fun handleGroupLine(p: List<String>) {
         val senderKey = p[1]
         val room = p[2]
         val ts = p[3].toLongOrNull() ?: return
@@ -828,12 +531,13 @@ class Core private constructor(private val appCtx: Context) {
         val myRoom = groupName
         val pass = groupPass
         if (room != myRoom) return
+        if (!isCanonicalB64(senderKey) || !isCanonicalB64(p[5]) || p[3] != ts.toString()) return
 
         // The sender must prove possession of the EC key they claim.
         val senderDer = ub(senderKey)
-        if (senderDer.isEmpty() || senderDer.size > 200) return
+        if (senderDer.size > 200) return
         val gsig = ub(p[5])
-        if (gsig.isEmpty() || gsig.size > 100) return
+        if (gsig.size > 100) return
         // Cheap freshness check first; the timestamp is also covered by the signature.
         if (!MeshCrypto.timestampFresh(ts)) return
         if (!MeshCrypto.verifyGroup(senderDer, room, body, ts, gsig)) return
@@ -844,7 +548,7 @@ class Core private constructor(private val appCtx: Context) {
             val key = groupKeyFor(myRoom, pass)
             msgText = MeshCrypto.groupOpen(key, room, body.substring(2)) ?: return
         } else if (body.startsWith("P:")) {
-            if (pass.isNotEmpty()) return
+            if (pass.isNotEmpty() || !groupPlain) return
             val bytes = ub(body.substring(2))
             if (bytes.isEmpty() || bytes.size > MAX_BYTES) return
             msgText = String(bytes, Charsets.UTF_8)
@@ -853,15 +557,14 @@ class Core private constructor(private val appCtx: Context) {
         }
 
         if (msgText.isEmpty() || msgText.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return
-        if (!firstSeenGroup(line)) return
+        if (!firstSeen(seenGroup, "seen_group", groupId(senderDer, room, ts, body))) return
 
         lastMsg = msgText
         val isVer = synchronized(verified) { senderKey in verified }
-        val whoLabel = "${cleanName(room).ifEmpty { room }} • ${fpShort(senderKey)}"
         pushItem(
             ChatItem(
                 kind = 1,
-                who = whoLabel,
+                who = "$room • ${label(senderKey)}",
                 text = msgText,
                 tag = if (isVer) GREEN else YEL
             )
@@ -874,142 +577,180 @@ class Core private constructor(private val appCtx: Context) {
         val p = line.split("|")
         when (p[0]) {
             "PUB" -> {
-                // PUB|name|ecKey|mlKemKey|signature
-                if (p.size == 5) learnContact(p[2], p[1], p[3], p[4])
+                // PUB|name|ecKey|mlKemKey|timestamp|signature
+                if (p.size != 6) return
+                val ts = p[4].toLongOrNull() ?: return
+                learnContact(p[2], p[1], p[3], ts, p[5])
             }
             "GRP" -> {
                 // GRP|ecKey|room|timestamp|body|signature
                 if (p.size == 6 && groupMode) {
-                    handleGroupLine(line, p)
+                    handleGroupLine(p)
                 }
             }
             else -> {
                 // id|ttl|ephPub|kemCt|iv|ct
                 if (p.size != 6) return
-                val pktId = p[0]
                 val ttl = p[1].toIntOrNull() ?: return
-                if (ttl < 0 || ttl > 16) return
+                if (ttl < 0 || ttl > 16 || p[1] != ttl.toString()) return
+                if (!listOf(p[0], p[2], p[3], p[4], p[5]).all { isCanonicalB64(it) }) return
+                val me = identityOrNull() ?: return
                 val rk = relayKey(line) ?: return
+                if (!putRelay(rk, line)) return
 
-                val isNew = synchronized(relayStore) {
-                    if (relayStore.containsKey(rk)) {
-                        false
-                    } else {
-                        relayStore[rk] = line
-                        while (relayStore.size > 256) {
-                            val firstKey = relayStore.keys.firstOrNull() ?: break
-                            relayStore.remove(firstKey)
-                        }
-                        true
-                    }
-                }
-                if (!isNew) return
-
-                val opened = MeshCrypto.open(line, ident.priv, ident.kemPriv, ident.pubDer)
-                if (opened != null) {
-                    // This packet is for us: do not forward it again (TTL 0).
-                    synchronized(relayStore) {
-                        relayStore[rk] = listOf(pktId, "0", p[2], p[3], p[4], p[5]).joinToString("|")
-                    }
-                    if (!firstSeenIn(seenDirect, rk, DIRECT_SEEN_MAX)) return
-
-                    lastMsg = opened.text
-                    val senderKey = b64(opened.senderDer)
-                    val isVer = synchronized(verified) { senderKey in verified }
-                    pushItem(
-                        ChatItem(
-                            kind = 1,
-                            who = label(senderKey),
-                            text = opened.text,
-                            tag = if (isVer) GREEN else YEL
-                        )
+                val opened = MeshCrypto.open(line, me.priv, me.kemPriv, me.pubDer) ?: return
+                // This packet is for us: do not forward it again (TTL 0).
+                synchronized(relayStore) {
+                    relayStore[rk] = RelayEntry(
+                        listOf(p[0], "0", p[2], p[3], p[4], p[5]).joinToString("|"),
+                        System.currentTimeMillis() + SEEN_TTL_MS
                     )
                 }
+                val id = contentId(
+                    opened.senderDer,
+                    ub(p[0]),
+                    opened.ts.toString().toByteArray(Charsets.UTF_8),
+                    opened.text.toByteArray(Charsets.UTF_8)
+                )
+                if (!firstSeen(seenDirect, "seen_direct", id)) return
+
+                lastMsg = opened.text
+                val senderKey = b64(opened.senderDer)
+                val isVer = synchronized(verified) { senderKey in verified }
+                pushItem(
+                    ChatItem(
+                        kind = 1,
+                        who = label(senderKey),
+                        text = opened.text,
+                        tag = if (isVer) GREEN else YEL
+                    )
+                )
             }
         }
     }
 
-    @SuppressLint("MissingPermission")
     fun startMesh() {
+        val adapter = bt ?: return
         synchronized(lockObj) {
-            if (meshRunning) return
-            meshRunning = true
-            stopRequested = false
+            if (session?.active == true) return
+            val s = MeshSession()
+            session = s
+            s.thread = Thread { runMesh(adapter, s) }.also { it.start() }
         }
-        val adapter = bt ?: run {
-            synchronized(lockObj) { meshRunning = false }
-            return
-        }
-        if (!adapter.isEnabled) {
-            say("[!] Bluetooth is off", YEL)
-            synchronized(lockObj) { meshRunning = false }
-            return
-        }
-
-        say("[..] Mesh RFCOMM active", DIM)
-
-        Thread {
-            try {
-                val server = adapter.listenUsingInsecureRfcommWithServiceRecord("meshchat", APP_UUID)
-                while (!stopRequested) {
-                    try {
-                        val sock = server.accept()
-                        if (!connSlots.tryAcquire()) {
-                            try { sock.close() } catch (_: Exception) {}
-                            continue
-                        }
-                        // One thread per connection, so a stalled peer cannot block the server.
-                        Thread {
-                            try {
-                                exchange(sock, isClient = false)
-                            } catch (_: Exception) {
-                            } finally {
-                                connSlots.release()
-                            }
-                        }.start()
-                    } catch (_: Exception) {
-                        if (stopRequested) break
-                    }
-                }
-                try { server.close() } catch (_: Exception) {}
-            } catch (e: Exception) {
-                say("[!] Server socket: ${e.message}", YEL)
-            } finally {
-                synchronized(lockObj) { meshRunning = false }
-            }
-        }.start()
-
-        Thread {
-            while (!stopRequested) {
-                val bonded = try {
-                    adapter.bondedDevices?.toList().orEmpty()
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                for (dev in bonded) {
-                    if (stopRequested) break
-                    try {
-                        adapter.cancelDiscovery()
-                        val sock: BluetoothSocket = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
-                        sock.connect()
-                        exchange(sock, isClient = true)
-                    } catch (_: Exception) {
-                    }
-                }
-                try {
-                    Thread.sleep(8000L)
-                } catch (_: InterruptedException) {
-                    break
-                }
-            }
-        }.start()
     }
 
     fun stopMesh() {
-        stopRequested = true
-        synchronized(lockObj) {
-            meshRunning = false
+        val s = synchronized(lockObj) { session.also { session = null } } ?: return
+        s.active = false
+        closeServer(s)
+        s.thread?.interrupt()
+    }
+
+    // Keeps the server open while Bluetooth is on and connects to paired devices.
+    @SuppressLint("MissingPermission")
+    private fun runMesh(adapter: BluetoothAdapter, s: MeshSession) {
+        var warned = false
+        while (s.active) {
+            val ready = try {
+                adapter.isEnabled && ensureServer(adapter, s)
+            } catch (_: Exception) {
+                false
+            }
+            if (ready) {
+                warned = false
+                connectBonded(adapter, s)
+            } else {
+                closeServer(s)
+                if (!warned) say("[!] Bluetooth is off or unavailable", YEL)
+                warned = true
+            }
+            try {
+                Thread.sleep(8000L)
+            } catch (_: InterruptedException) {
+                break
+            }
         }
+        closeServer(s)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun ensureServer(adapter: BluetoothAdapter, s: MeshSession): Boolean {
+        synchronized(s) {
+            if (s.server != null) return true
+            if (!s.active) return false
+            val server = adapter.listenUsingInsecureRfcommWithServiceRecord("meshchat", APP_UUID)
+            s.server = server
+            Thread { acceptLoop(s, server) }.start()
+        }
+        say("[..] Mesh RFCOMM active", DIM)
+        return true
+    }
+
+    private fun closeServer(s: MeshSession, only: BluetoothServerSocket? = null) {
+        synchronized(s) {
+            val server = s.server ?: return
+            if (only != null && only !== server) return
+            s.server = null
+            try { server.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun acceptLoop(s: MeshSession, server: BluetoothServerSocket) {
+        while (s.active) {
+            // A failed accept means the server socket is dead; runMesh opens a new one.
+            val sock = try {
+                server.accept()
+            } catch (_: Exception) {
+                break
+            }
+            if (!connSlots.tryAcquire()) {
+                try { sock.close() } catch (_: Exception) {}
+                continue
+            }
+            // One thread per connection, so a stalled peer cannot block the server.
+            Thread {
+                try {
+                    exchange(sock, isClient = false)
+                } catch (_: Exception) {
+                } finally {
+                    connSlots.release()
+                }
+            }.start()
+        }
+        closeServer(s, server)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectBonded(adapter: BluetoothAdapter, s: MeshSession) {
+        val bonded = try {
+            adapter.bondedDevices?.toList().orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        for (dev in bonded) {
+            if (!s.active) break
+            var sock: BluetoothSocket? = null
+            try {
+                adapter.cancelDiscovery()
+                sock = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
+                sock.connect()
+                exchange(sock, isClient = true)
+            } catch (_: Exception) {
+            } finally {
+                try { sock?.close() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    // The timestamp of our own PUB frame changes only when its content changes.
+    private fun ownPubTime(content: String): Long = synchronized(lockObj) {
+        val now = System.currentTimeMillis()
+        val old = prefs.getLong("own_pub_ts", 0L)
+        val usable = old > 0L && old <= now + MeshCrypto.MAX_FUTURE_MS
+        if (usable && prefs.getString("own_pub", null) == content) return@synchronized old
+        val next = if (usable) maxOf(now, old + 1) else now
+        prefs.edit().putString("own_pub", content).putLong("own_pub_ts", next).apply()
+        next
     }
 
     // Reads one line with a hard length limit (BufferedReader.readLine has none).
@@ -1057,22 +798,35 @@ class Core private constructor(private val appCtx: Context) {
                         "Node"
                     }
                 ).ifEmpty { "Node" }
-                val mySig = MeshCrypto.signPub(ident.priv, myName, ident.pubDer, ident.kemPub)
-                writer.write("PUB|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}|${b64(mySig)}\n")
+                val me = identityOrNull()
+                if (me != null) {
+                    val myKem = b64(me.kemPub)
+                    val myTs = ownPubTime("$myName|$myKem")
+                    val mySig = MeshCrypto.signPub(me.priv, myName, me.pubDer, me.kemPub, myTs)
+                    writer.write("PUB|$myName|${b64(me.pubDer)}|$myKem|$myTs|${b64(mySig)}\n")
+                }
 
                 // Forward the contacts we know, with their original signatures.
                 val contactSnap = synchronized(contacts) {
                     contacts.entries.mapNotNull { e ->
                         val kem = kemKeys[e.key]
                         val sg = pubSigs[e.key]
-                        if (kem != null && sg != null) listOf(e.key, e.value, kem, sg) else null
+                        val ts = pubTimes[e.key]
+                        if (kem != null && sg != null && ts != null) {
+                            "PUB|${e.value}|${e.key}|$kem|$ts|$sg"
+                        } else {
+                            null
+                        }
                     }
                 }
-                for (c in contactSnap) {
-                    writer.write("PUB|${c[1]}|${c[0]}|${c[2]}|${c[3]}\n")
+                for (frame in contactSnap) {
+                    writer.write("$frame\n")
                 }
 
-                val relaySnap = synchronized(relayStore) { relayStore.values.toList() }
+                val relaySnap = synchronized(relayStore) {
+                    pruneRelay()
+                    relayStore.values.map { it.line }
+                }
                 for (rawLine in relaySnap) {
                     val parts = rawLine.split("|")
                     if (parts[0] == "GRP") {
@@ -1131,7 +885,9 @@ class Core private constructor(private val appCtx: Context) {
         private const val EXCHANGE_TIMEOUT_MS = 60_000L
         private const val MAX_LINE_CHARS = 16 * 1024
         private const val MAX_FRAMES = 1000
-        private const val DIRECT_SEEN_MAX = 2048
+        private const val SEEN_MAX = 4096
+        private const val SEEN_TTL_MS = MeshCrypto.MAX_AGE_MS + MeshCrypto.MAX_FUTURE_MS
+        private const val WRAP_ALIAS = "meshchat_id_wrap_v1"
 
         @Volatile
         private var instance: Core? = null

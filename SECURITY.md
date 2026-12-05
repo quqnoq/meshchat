@@ -35,7 +35,7 @@ leaked and replace it.
 - The relay queue can be flooded with junk packets, which can delay
   or drop forwarded messages.
 - Group chats use a shared passphrase. Anyone who knows it can read
-  the room. The replay cache is in memory and is lost on restart.
+  the room.
 - Contact names are self-asserted. Verify key fingerprints (the
   checkmark) before trusting a name.
 - Bluetooth metadata is visible to nearby devices: contact names,

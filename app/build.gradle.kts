@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.meshchat"
         minSdk = 23
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.5"
+        versionCode = 4
+        versionName = "2.0"
     }
 
     signingConfigs {
@@ -47,4 +47,5 @@ android {
 
 dependencies {
     implementation("org.bouncycastle:bcprov-jdk18on:1.80")
+    testImplementation("junit:junit:4.13.2")
 }
