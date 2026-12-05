@@ -15,4 +15,6 @@
 - Bluetooth server is closed properly and recovers when Bluetooth returns.
 - A group passphrase can be removed with the "No encryption" option.
 - Fixed chat bubbles showing only the first few characters of a message.
+- New "Chat appearance" screen: text size, bubble shape, message time, theme,
+  color and photo, with a live preview.
 - Added unit tests.

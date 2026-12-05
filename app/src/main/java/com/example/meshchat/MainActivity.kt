@@ -457,11 +457,11 @@ class MainActivity : Activity(), UiHook {
             setColor(color)
         }
 
-    fun accentBg(bar: Int, fill: Int): LayerDrawable {
+    fun accentBg(bar: Int, fill: Int, r: Int): LayerDrawable {
         val ld = LayerDrawable(
             arrayOf(
-                roundBg(bar, 8, 8, 8, 8),
-                roundBg(fill, 0, 8, 8, 0)
+                roundBg(bar, r, r, r, r),
+                roundBg(fill, 0, r, r, 0)
             )
         )
         ld.setLayerInset(1, dp(3), 0, 0, 0)
@@ -664,9 +664,10 @@ class MainActivity : Activity(), UiHook {
         val out = item.kind == 2
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
+        val radius = if (core.roundBubbles) 18 else 8
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = if (out) roundBg(t.outB, 8, 8, 8, 8) else accentBg(t.acc, t.inB)
+            background = if (out) roundBg(t.outB, radius, radius, radius, radius) else accentBg(t.acc, t.inB, radius)
             setPadding(dp(if (out) 12 else 15), dp(8), dp(12), dp(8))
         }
 
@@ -684,7 +685,7 @@ class MainActivity : Activity(), UiHook {
         // then wraps the text with no limit on the number of lines.
         val msgTv = TextView(this).apply {
             text = item.text
-            textSize = 15f
+            textSize = TEXT_SIZES[core.textSizeIdx].second
             setTextColor(if (out) t.outT else t.inT)
             maxWidth = maxW
             maxLines = Int.MAX_VALUE
@@ -713,7 +714,7 @@ class MainActivity : Activity(), UiHook {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { gravity = if (out) Gravity.END else Gravity.START }
-        col.addView(
+        if (core.showTime) col.addView(
             TextView(this).apply {
                 text = formatStamp(item.ts) + (if (out) " ✓" else "")
                 textSize = 11f
@@ -962,10 +963,9 @@ class MainActivity : Activity(), UiHook {
             },
             plain(I18n.actionBtn(l, core.groupMode)),
             plain(I18n.copyBtn(l)),
-            "${I18n.menuTheme(l)}: ${theme().name}",
+            I18n.menuAppearance(l),
             "${I18n.menuLanguage(l)}: ${core.lang.label}",
-            plain(I18n.lockBtn(l, core.appLock)),
-            I18n.menuProfile(l)
+            plain(I18n.lockBtn(l, core.appLock))
         )
 
         dismissDialog()
@@ -980,67 +980,141 @@ class MainActivity : Activity(), UiHook {
                     }
                     1 -> if (core.groupMode) groupDialog() else verifyDialog()
                     2 -> copyLast()
-                    3 -> themeDialog()
+                    3 -> appearanceDialog()
                     4 -> langDialog()
                     5 -> toggleLock()
-                    6 -> profileDialog()
                 }
             }
             .show()
     }
 
-    fun profileDialog() {
+    // All chat appearance settings on one screen, with a live preview.
+    fun appearanceDialog(scrollY: Int = 0) {
         if (locked || isFinishing || isDestroyed) return
+        val l = core.lang
         val t = theme()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(8))
+            setPadding(dp(20), dp(8), dp(20), dp(8))
         }
-        val row = LinearLayout(this).apply {
+        val scroller = ScrollView(this).apply { addView(box) }
+
+        // Applies a change and redraws this screen at the same scroll position.
+        fun changed(action: () -> Unit) {
+            val y = scroller.scrollY
+            action()
+            dismissDialog()
+            applyTheme()
+            appearanceDialog(y)
+        }
+
+        fun section(title: String) {
+            box.addView(TextView(this).apply {
+                text = title
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, dp(14), 0, dp(6))
+            })
+        }
+
+        fun newRow(): LinearLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        ACCENTS.forEachIndexed { i, (_, c) ->
-            val dot = View(this).apply {
-                background = ovalBg(c).apply {
-                    if (i == core.accentIdx) setStroke(dp(3), t.hdt)
-                }
-                setOnClickListener {
-                    core.setAccent(i)
-                    dismissDialog()
-                    applyTheme()
-                }
+        }.also { box.addView(it) }
+
+        fun chip(row: LinearLayout, label: String, selected: Boolean, action: () -> Unit) {
+            val chipView = TextView(this).apply {
+                text = label
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(10), dp(4), dp(10))
+                setTextColor(if (selected) t.accT else t.inT)
+                background = roundBg(if (selected) t.acc else t.field, 10, 10, 10, 10)
+                setOnClickListener { action() }
             }
-            val lp = LinearLayout.LayoutParams(dp(34), dp(34))
-            lp.setMargins(dp(4), dp(4), dp(4), dp(4))
-            row.addView(dot, lp)
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            lp.setMargins(dp(3), 0, dp(3), 0)
+            row.addView(chipView, lp)
         }
-        box.addView(row)
+
+        section(I18n.preview(l))
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundBg(t.bgc, 10, 10, 10, 10)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            addView(bubbleView(ChatItem(kind = 1, who = "MeshChat", text = I18n.sampleIn(l))))
+            addView(bubbleView(ChatItem(kind = 2, who = "", text = I18n.sampleOut(l))))
+        })
+
+        section(I18n.textSize(l))
+        newRow().let { row ->
+            TEXT_SIZES.forEachIndexed { i, (label, _) ->
+                chip(row, label, i == core.textSizeIdx) { changed { core.setChatStyle(sizeIdx = i) } }
+            }
+        }
+
+        section(I18n.bubbleShape(l))
+        newRow().let { row ->
+            chip(row, I18n.shapeFlat(l), !core.roundBubbles) { changed { core.setChatStyle(round = false) } }
+            chip(row, I18n.shapeRound(l), core.roundBubbles) { changed { core.setChatStyle(round = true) } }
+        }
+
+        section(I18n.timeLabel(l))
+        newRow().let { row ->
+            chip(row, I18n.show(l), core.showTime) { changed { core.setChatStyle(time = true) } }
+            chip(row, I18n.hide(l), !core.showTime) { changed { core.setChatStyle(time = false) } }
+        }
+
+        section(I18n.menuTheme(l))
+        newRow().let { row ->
+            THEMES.forEachIndexed { i, theme ->
+                chip(row, theme.name, i == core.themeIdx) { changed { core.setTheme(i) } }
+            }
+        }
+
+        section(I18n.accentColor(l))
+        newRow().let { row ->
+            ACCENTS.forEachIndexed { i, (_, c) ->
+                val dot = View(this).apply {
+                    background = ovalBg(c).apply {
+                        if (i == core.accentIdx) setStroke(dp(3), t.tm)
+                    }
+                    contentDescription = ACCENTS[i].first
+                    setOnClickListener { changed { core.setAccent(i) } }
+                }
+                // Equal-width cells keep all colors visible on narrow screens.
+                val cell = FrameLayout(this).apply {
+                    addView(dot, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+                }
+                row.addView(cell, LinearLayout.LayoutParams(0, dp(40), 1f))
+            }
+        }
+        newRow().let { row ->
+            chip(row, I18n.defaultChip(l), core.accentIdx !in ACCENTS.indices) { changed { core.setAccent(-1) } }
+        }
+
+        section(I18n.photo(l))
+        newRow().let { row ->
+            chip(row, I18n.change(l), false) {
+                dismissDialog()
+                pickPhoto()
+            }
+            chip(row, I18n.remove(l), false) { changed { removeAvatar() } }
+        }
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle(I18n.menuProfile(core.lang))
-            .setView(box)
-            .setPositiveButton("CHANGE PHOTO") { _, _ -> pickPhoto() }
-            .setNegativeButton("REMOVE PHOTO") { _, _ -> removeAvatar() }
-            .setNeutralButton("DEFAULT COLOR") { _, _ ->
+            .setTitle(I18n.menuAppearance(l))
+            .setView(scroller)
+            .setPositiveButton("OK", null)
+            .setNeutralButton(I18n.reset(l)) { _, _ ->
+                core.setChatStyle(DEFAULT_TEXT_SIZE, round = false, time = true)
+                core.setTheme(0)
                 core.setAccent(-1)
                 applyTheme()
+                appearanceDialog()
             }
             .show()
-    }
-
-    fun themeDialog() {
-        if (locked || isFinishing || isDestroyed) return
-        val names = THEMES.map { it.name }.toTypedArray()
-        dismissDialog()
-        activeDialog = AlertDialog.Builder(this)
-            .setTitle(I18n.menuTheme(core.lang))
-            .setItems(names) { _, i ->
-                core.setTheme(i)
-                applyTheme()
-            }
-            .show()
+        scroller.post { scroller.scrollTo(0, scrollY) }
     }
 
     fun langDialog() {

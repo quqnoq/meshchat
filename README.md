@@ -48,6 +48,7 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 - Three themes (Matrix Dark, Slate Light, Mesh Dark) and six accent colors (green, blue, purple, orange, pink, red)
 - Flat message blocks: incoming messages have an accent bar on the left, and the time sits under each message
 - A status strip under the header shows the mesh state and the number of contacts. System notices appear there briefly instead of cluttering the chat
+- **Chat appearance** screen with a live preview: text size (S, M, L, XL), square or round bubbles, show or hide message time, theme, accent color and profile photo
 - Optional local profile photo (see [How to use](#how-to-use))
 
 ### Privacy and security
@@ -56,6 +57,17 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 - Screenshots and screen recording are blocked inside the app (`FLAG_SECURE`)
 - Automatic clipboard wipe 30 seconds after copying a message
 - Multi-language support (EN, ID, RU, DE)
+
+## How to use
+
+1. Install the same version on both phones and pair them in Android Bluetooth settings.
+2. Open MeshChat on both. Each contact appears after the phones have exchanged data.
+3. **Direct message:** pick a contact, type, and press the send button.
+4. **Verify a contact:** open the **⋮** menu, choose **Verify Key**, and compare the fingerprints on both phones.
+5. **Group:** switch to group mode from the **⋮** menu. Everyone enters the same room name and passphrase.
+6. **Change the look:** open **⋮ → Chat appearance**. Tap the profile square in the header to set a photo; long-press it to remove it.
+
+A ✓ under your message means it was queued for sending, not that it was received.
 
 ## Requirements
 

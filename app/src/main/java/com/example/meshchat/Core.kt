@@ -100,6 +100,16 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var accentIdx: Int = -1
 
+    // Index into TEXT_SIZES.
+    @Volatile
+    var textSizeIdx: Int = DEFAULT_TEXT_SIZE
+
+    @Volatile
+    var roundBubbles: Boolean = false
+
+    @Volatile
+    var showTime: Boolean = true
+
     @Volatile
     var lang: Lang = Lang.ID
 
@@ -119,6 +129,9 @@ class Core private constructor(private val appCtx: Context) {
     init {
         themeIdx = prefs.getInt("theme_idx", 0).coerceIn(0, THEMES.size - 1)
         accentIdx = prefs.getInt("accent_idx", -1)
+        textSizeIdx = prefs.getInt("text_size_idx", DEFAULT_TEXT_SIZE).coerceIn(0, TEXT_SIZES.size - 1)
+        roundBubbles = prefs.getBoolean("round_bubbles", false)
+        showTime = prefs.getBoolean("show_time", true)
         lang = runCatching { Lang.valueOf(prefs.getString("lang", Lang.ID.name) ?: Lang.ID.name) }
             .getOrDefault(Lang.ID)
         appLock = prefs.getBoolean("app_lock", false)
@@ -324,6 +337,17 @@ class Core private constructor(private val appCtx: Context) {
     fun setAccent(idx: Int) {
         accentIdx = idx
         prefs.edit().putInt("accent_idx", idx).apply()
+    }
+
+    fun setChatStyle(sizeIdx: Int = textSizeIdx, round: Boolean = roundBubbles, time: Boolean = showTime) {
+        textSizeIdx = sizeIdx.coerceIn(0, TEXT_SIZES.size - 1)
+        roundBubbles = round
+        showTime = time
+        prefs.edit()
+            .putInt("text_size_idx", textSizeIdx)
+            .putBoolean("round_bubbles", round)
+            .putBoolean("show_time", time)
+            .apply()
     }
 
     fun updateLang(newLang: Lang) {

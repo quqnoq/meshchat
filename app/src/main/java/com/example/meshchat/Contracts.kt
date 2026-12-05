@@ -104,6 +104,10 @@ val THEMES = listOf(
     )
 )
 
+// Message text sizes in sp, with the label shown in the appearance screen.
+val TEXT_SIZES = listOf("S" to 13f, "M" to 15f, "L" to 18f, "XL" to 21f)
+const val DEFAULT_TEXT_SIZE = 1
+
 val ACCENTS = listOf(
     "Hijau" to 0xFF4FD1A5.toInt(),
     "Biru" to 0xFF6AA7FF.toInt(),
@@ -206,11 +210,123 @@ object I18n {
         else -> "● Mesh active • $n contacts"
     }
 
-    fun menuProfile(l: Lang): String = when (l) {
-        Lang.ID -> "Foto & warna"
-        Lang.RU -> "Фото и цвет"
-        Lang.DE -> "Foto & Farbe"
-        else -> "Photo & color"
+    fun menuAppearance(l: Lang): String = when (l) {
+        Lang.ID -> "Tampilan chat"
+        Lang.RU -> "Вид чата"
+        Lang.DE -> "Chat-Ansicht"
+        else -> "Chat appearance"
+    }
+
+    fun preview(l: Lang): String = when (l) {
+        Lang.ID -> "Pratinjau"
+        Lang.RU -> "Предпросмотр"
+        Lang.DE -> "Vorschau"
+        else -> "Preview"
+    }
+
+    fun textSize(l: Lang): String = when (l) {
+        Lang.ID -> "Ukuran teks"
+        Lang.RU -> "Размер текста"
+        Lang.DE -> "Textgröße"
+        else -> "Text size"
+    }
+
+    fun bubbleShape(l: Lang): String = when (l) {
+        Lang.ID -> "Bentuk gelembung"
+        Lang.RU -> "Форма сообщений"
+        Lang.DE -> "Blasenform"
+        else -> "Bubble shape"
+    }
+
+    fun shapeFlat(l: Lang): String = when (l) {
+        Lang.ID -> "Kotak"
+        Lang.RU -> "Прямые"
+        Lang.DE -> "Eckig"
+        else -> "Square"
+    }
+
+    fun shapeRound(l: Lang): String = when (l) {
+        Lang.ID -> "Bulat"
+        Lang.RU -> "Круглые"
+        Lang.DE -> "Rund"
+        else -> "Round"
+    }
+
+    fun timeLabel(l: Lang): String = when (l) {
+        Lang.ID -> "Jam pesan"
+        Lang.RU -> "Время сообщений"
+        Lang.DE -> "Uhrzeit"
+        else -> "Message time"
+    }
+
+    fun show(l: Lang): String = when (l) {
+        Lang.ID -> "Tampilkan"
+        Lang.RU -> "Показать"
+        Lang.DE -> "Anzeigen"
+        else -> "Show"
+    }
+
+    fun hide(l: Lang): String = when (l) {
+        Lang.ID -> "Sembunyikan"
+        Lang.RU -> "Скрыть"
+        Lang.DE -> "Ausblenden"
+        else -> "Hide"
+    }
+
+    fun accentColor(l: Lang): String = when (l) {
+        Lang.ID -> "Warna"
+        Lang.RU -> "Цвет"
+        Lang.DE -> "Farbe"
+        else -> "Color"
+    }
+
+    fun defaultChip(l: Lang): String = when (l) {
+        Lang.ID -> "Bawaan"
+        Lang.RU -> "Стандарт"
+        Lang.DE -> "Standard"
+        else -> "Default"
+    }
+
+    fun photo(l: Lang): String = when (l) {
+        Lang.ID -> "Foto profil"
+        Lang.RU -> "Фото профиля"
+        Lang.DE -> "Profilfoto"
+        else -> "Profile photo"
+    }
+
+    fun change(l: Lang): String = when (l) {
+        Lang.ID -> "Ganti"
+        Lang.RU -> "Изменить"
+        Lang.DE -> "Ändern"
+        else -> "Change"
+    }
+
+    fun remove(l: Lang): String = when (l) {
+        Lang.ID -> "Hapus"
+        Lang.RU -> "Удалить"
+        Lang.DE -> "Entfernen"
+        else -> "Remove"
+    }
+
+    fun reset(l: Lang): String = when (l) {
+        Lang.ID -> "Atur ulang"
+        Lang.RU -> "Сброс"
+        Lang.DE -> "Zurücksetzen"
+        else -> "Reset"
+    }
+
+    fun sampleIn(l: Lang): String = when (l) {
+        Lang.ID -> "Halo, ini contoh pesan masuk."
+        Lang.RU -> "Привет, это входящее сообщение."
+        Lang.DE -> "Hallo, das ist eine eingehende Nachricht."
+        else -> "Hi, this is an incoming message."
+    }
+
+    fun sampleOut(l: Lang): String = when (l) {
+        Lang.ID -> "Dan ini contoh pesan yang kamu kirim."
+        Lang.RU -> "А это ваше сообщение."
+        Lang.DE -> "Und das ist deine Nachricht."
+        else -> "And this is a message you sent."
     }
 
     fun sendBtn(l: Lang): String = when (l) {
