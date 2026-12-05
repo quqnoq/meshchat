@@ -18,3 +18,5 @@
 - New "Chat appearance" screen: text size, bubble shape, message time, theme,
   color and photo, with a live preview.
 - Added unit tests.
+- Updated Android Gradle Plugin 9.5.3, Kotlin 2.4.21, Gradle 9.6.0 and
+  Bouncy Castle 1.87.
