@@ -846,7 +846,8 @@ class Core private constructor(private val appCtx: Context) {
     val verified = LinkedHashSet<String>()
     private val relayStore = LinkedHashMap<String, String>()
     private val kem1024Contacts = LinkedHashSet<String>()
-    private val chachaContacts = LinkedHashSet<String>()
+    // ChaCha20 is on by default; only contacts switched off by the user are stored.
+    private val chachaOffContacts = LinkedHashSet<String>()
 
     // Limits concurrent incoming Bluetooth connections.
     private val connSlots = java.util.concurrent.Semaphore(MAX_CONNS)
@@ -881,7 +882,7 @@ class Core private constructor(private val appCtx: Context) {
     var groupPass: String = ""
 
     @Volatile
-    var groupDoubleEncryption: Boolean = false
+    var groupDoubleEncryption: Boolean = true
 
     @Volatile
     var shareContactDirectory: Boolean = false
@@ -916,15 +917,15 @@ class Core private constructor(private val appCtx: Context) {
         appLock = prefs.getBoolean("app_lock", false)
         groupMode = prefs.getBoolean("group_mode", false)
         groupName = cleanName(prefs.getString("group_name", "mesh-room") ?: "mesh-room").ifEmpty { "mesh-room" }
-        groupDoubleEncryption = prefs.getBoolean("group_double_encryption", false)
+        groupDoubleEncryption = prefs.getBoolean("group_double_encryption", true)
         shareContactDirectory = prefs.getBoolean("share_contact_directory", false)
         jitterLevel = prefs.getInt("jitter_level", Jitter.DEFAULT_LEVEL)
             .coerceIn(0, Jitter.LEVELS.size - 1)
         synchronized(kem1024Contacts) {
             prefs.getStringSet("kem1024_contacts", emptySet())?.let { kem1024Contacts.addAll(it) }
         }
-        synchronized(chachaContacts) {
-            prefs.getStringSet("chacha_contacts", emptySet())?.let { chachaContacts.addAll(it) }
+        synchronized(chachaOffContacts) {
+            prefs.getStringSet("chacha_off_contacts", emptySet())?.let { chachaOffContacts.addAll(it) }
         }
         synchronized(verified) {
             prefs.getStringSet("verified_keys", emptySet())?.let { verified.addAll(it) }
@@ -1356,14 +1357,17 @@ class Core private constructor(private val appCtx: Context) {
         synchronized(contacts) {
             if (enabled && key !in versionedContacts) return false
         }
-        synchronized(chachaContacts) {
-            if (enabled) chachaContacts.add(key) else chachaContacts.remove(key)
-            prefs.edit().putStringSet("chacha_contacts", HashSet(chachaContacts)).apply()
+        synchronized(chachaOffContacts) {
+            if (enabled) chachaOffContacts.remove(key) else chachaOffContacts.add(key)
+            prefs.edit().putStringSet("chacha_off_contacts", HashSet(chachaOffContacts)).apply()
         }
         return true
     }
 
-    fun usesChaChaForContact(key: String): Boolean = synchronized(chachaContacts) { key in chachaContacts }
+    fun usesChaChaForContact(key: String): Boolean {
+        val supported = synchronized(contacts) { key in versionedContacts }
+        return supported && synchronized(chachaOffContacts) { key !in chachaOffContacts }
+    }
 
     fun updateGroupDoubleEncryption(enabled: Boolean) {
         groupDoubleEncryption = enabled
