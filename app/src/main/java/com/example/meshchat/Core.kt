@@ -41,7 +41,9 @@ data class IdentityBundle(
     val pubDer: ByteArray,
     val bundle: ByteArray,
     val kemPriv: MLKEMPrivateKeyParameters,
-    val kemPub: ByteArray
+    val kemPub: ByteArray,
+    val kem1024Priv: MLKEMPrivateKeyParameters,
+    val kem1024Pub: ByteArray
 )
 
 // Result of opening a direct message whose signature is valid.
@@ -62,9 +64,11 @@ object MeshCrypto {
     private const val PUB_SIG_TAG = "meshchat-pub-v1"
     private const val GRP_SIG_TAG = "meshchat-grp-v2"
 
-    // ML-KEM-768 sizes (FIPS 203).
+    // ML-KEM sizes (FIPS 203).
     const val KEM_PUB_LEN = 1184
     const val KEM_CT_LEN = 1088
+    const val KEM_1024_PUB_LEN = 1568
+    const val KEM_1024_CT_LEN = 1568
 
     fun newKeys(): KeyPair =
         KeyPairGenerator.getInstance("EC").apply {
@@ -74,8 +78,12 @@ object MeshCrypto {
     // ---------- ML-KEM ----------
 
     fun newKemKeys(): Pair<MLKEMPrivateKeyParameters, MLKEMPublicKeyParameters> {
+        return newKemKeys(MLKEMParameters.ml_kem_768)
+    }
+
+    fun newKemKeys(parameters: MLKEMParameters): Pair<MLKEMPrivateKeyParameters, MLKEMPublicKeyParameters> {
         val gen = MLKEMKeyPairGenerator()
-        gen.init(MLKEMKeyGenerationParameters(SecureRandom(), MLKEMParameters.ml_kem_768))
+        gen.init(MLKEMKeyGenerationParameters(SecureRandom(), parameters))
         val kp = gen.generateKeyPair()
         return Pair(
             kp.private as MLKEMPrivateKeyParameters,
@@ -89,6 +97,12 @@ object MeshCrypto {
     fun kemPubFromBytes(b: ByteArray): MLKEMPublicKeyParameters =
         MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, b)
 
+    fun kem1024PrivFromBytes(b: ByteArray): MLKEMPrivateKeyParameters =
+        MLKEMPrivateKeyParameters(MLKEMParameters.ml_kem_1024, b)
+
+    fun kem1024PubFromBytes(b: ByteArray): MLKEMPublicKeyParameters =
+        MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_1024, b)
+
     // ---------- PUB and GRP frame signatures ----------
 
     private fun pubSigInput(name: String, ecDer: ByteArray, kemPub: ByteArray): ByteArray {
@@ -97,6 +111,21 @@ object MeshCrypto {
         putBlock(out, name.toByteArray(Charsets.UTF_8))
         putBlock(out, ecDer)
         putBlock(out, kemPub)
+        return out.toByteArray()
+    }
+
+    private fun pubV2SigInput(
+        name: String,
+        ecDer: ByteArray,
+        kemPub: ByteArray,
+        kem1024Pub: ByteArray
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        putBlock(out, "meshchat-pub-v2".toByteArray(Charsets.UTF_8))
+        putBlock(out, name.toByteArray(Charsets.UTF_8))
+        putBlock(out, ecDer)
+        putBlock(out, kemPub)
+        putBlock(out, kem1024Pub)
         return out.toByteArray()
     }
 
@@ -140,6 +169,22 @@ object MeshCrypto {
     fun verifyPub(name: String, ecDer: ByteArray, kemPub: ByteArray, sig: ByteArray): Boolean =
         verifyData(ecDer, pubSigInput(name, ecDer, kemPub), sig)
 
+    fun signPubV2(
+        priv: PrivateKey,
+        name: String,
+        ecDer: ByteArray,
+        kemPub: ByteArray,
+        kem1024Pub: ByteArray
+    ): ByteArray = signData(priv, pubV2SigInput(name, ecDer, kemPub, kem1024Pub))
+
+    fun verifyPubV2(
+        name: String,
+        ecDer: ByteArray,
+        kemPub: ByteArray,
+        kem1024Pub: ByteArray,
+        sig: ByteArray
+    ): Boolean = verifyData(ecDer, pubV2SigInput(name, ecDer, kemPub, kem1024Pub), sig)
+
     fun signGroup(priv: PrivateKey, senderDer: ByteArray, room: String, body: String, ts: Long): ByteArray =
         signData(priv, grpSigInput(senderDer, room, body, ts))
 
@@ -164,7 +209,7 @@ object MeshCrypto {
 
     // HKDF-SHA256: the AES key is derived from the ECDH secret + the ML-KEM secret.
     // It stays safe as long as either one remains unbroken.
-    private fun deriveHybridAes(
+    private fun deriveLegacyHybridAes(
         ecdh: ByteArray,
         kem: ByteArray,
         ephPub: ByteArray,
@@ -173,6 +218,33 @@ object MeshCrypto {
         val prk = hmac("meshchat-hybrid-v2".toByteArray(Charsets.UTF_8), ecdh + kem)
         val info = "meshchat-aes-v2".toByteArray(Charsets.UTF_8) + ephPub + kemCt + byteArrayOf(1)
         return SecretKeySpec(hmac(prk, info), "AES")
+    }
+
+    private fun deriveVersionedHybridAes(
+        ecdh: ByteArray,
+        kem: ByteArray,
+        ephPub: ByteArray,
+        recipPub: ByteArray,
+        kemCt: ByteArray,
+        kemVersion: Int
+    ): SecretKeySpec {
+        // The hybrid IKM is always ECDH || ML-KEM; the transcript is bound below.
+        val protocol = "meshchat-direct".toByteArray(Charsets.UTF_8)
+        val version = byteArrayOf(2)
+        val kemId = byteArrayOf(kemVersion.toByte())
+        val prk = hmac(
+            "meshchat-direct-v2-hkdf-salt".toByteArray(Charsets.UTF_8),
+            ecdh + kem
+        )
+        val context = ByteArrayOutputStream()
+        putBlock(context, protocol)
+        putBlock(context, version)
+        putBlock(context, kemId)
+        putBlock(context, ephPub)
+        putBlock(context, recipPub)
+        putBlock(context, kemCt)
+        putBlock(context, "meshchat-aes-256-gcm".toByteArray(Charsets.UTF_8))
+        return SecretKeySpec(hmac(prk, context.toByteArray() + byteArrayOf(1)), "AES")
     }
 
     // ---------- length-prefixed block helpers (2 bytes) ----------
@@ -208,10 +280,19 @@ object MeshCrypto {
         recipDer: ByteArray,
         senderDer: ByteArray,
         body: ByteArray,
-        ts: ByteArray
+        ts: ByteArray,
+        protocolVersion: Int = 1,
+        kemVersion: Int = 768
     ): ByteArray {
         val out = ByteArrayOutputStream()
-        putBlock(out, MSG_SIG_TAG.toByteArray(Charsets.UTF_8))
+        putBlock(
+            out,
+            (if (protocolVersion == 1) MSG_SIG_TAG else "meshchat-msg-v3").toByteArray(Charsets.UTF_8)
+        )
+        if (protocolVersion != 1) {
+            putBlock(out, byteArrayOf(protocolVersion.toByte()))
+            putBlock(out, byteArrayOf(kemVersion.toByte()))
+        }
         putBlock(out, id)
         putBlock(out, recipDer)
         putBlock(out, senderDer)
@@ -256,7 +337,7 @@ object MeshCrypto {
         val ecdh = ecdhSecret(eph.private, recipDer)
         val enc = MLKEMGenerator(rnd).generateEncapsulated(kemPubFromBytes(recipKemPub))
         val kemCt = enc.encapsulation
-        val aes = deriveHybridAes(ecdh, enc.secret, ephPubEnc, kemCt)
+        val aes = deriveLegacyHybridAes(ecdh, enc.secret, ephPubEnc, kemCt)
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, aes, GCMParameterSpec(128, iv))
@@ -271,27 +352,94 @@ object MeshCrypto {
         ).joinToString("|")
     }
 
+    fun wrapVersioned(
+        text: String,
+        recipDer: ByteArray,
+        recipKemPub: ByteArray,
+        senderPriv: PrivateKey,
+        senderPubDer: ByteArray,
+        kemVersion: Int,
+        ttl: Int = 6
+    ): String {
+        require(kemVersion == 768 || kemVersion == 1024)
+        val eph = newKeys()
+        val rnd = SecureRandom()
+        val iv = ByteArray(12).also { rnd.nextBytes(it) }
+        val id = ByteArray(PKT_ID_LEN).also { rnd.nextBytes(it) }
+        val body = text.toByteArray(Charsets.UTF_8)
+        val tsBytes = longToBytes(System.currentTimeMillis())
+        val signer = Signature.getInstance("SHA256withECDSA")
+        signer.initSign(senderPriv)
+        signer.update(sigInput(id, recipDer, senderPubDer, body, tsBytes, 2, kemVersion))
+        val sig = signer.sign()
+
+        val inner = ByteArrayOutputStream()
+        putBlock(inner, senderPubDer)
+        putBlock(inner, sig)
+        putBlock(inner, body)
+        putBlock(inner, tsBytes)
+        val innerBytes = inner.toByteArray()
+        val size = listOf(256, 512, 2048, 4096).firstOrNull { it >= innerBytes.size }
+            ?: innerBytes.size
+        val padded = innerBytes.copyOf(size)
+        val ephPub = eph.public.encoded
+        val ecdh = ecdhSecret(eph.private, recipDer)
+        val params = if (kemVersion == 1024) MLKEMParameters.ml_kem_1024 else MLKEMParameters.ml_kem_768
+        val kemPub = MLKEMPublicKeyParameters(params, recipKemPub)
+        val enc = MLKEMGenerator(rnd).generateEncapsulated(kemPub)
+        val kemCt = enc.encapsulation
+        val aes = deriveVersionedHybridAes(ecdh, enc.secret, ephPub, recipDer, kemCt, kemVersion)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, aes, GCMParameterSpec(128, iv))
+        val ct = cipher.doFinal(padded)
+        return listOf(
+            "D",
+            "2",
+            kemVersion.toString(),
+            b64(id),
+            ttl.coerceIn(1, 16).toString(),
+            b64(ephPub),
+            b64(kemCt),
+            b64(iv),
+            b64(ct)
+        ).joinToString("|")
+    }
+
     fun open(
         line: String,
         priv: PrivateKey,
         kemPriv: MLKEMPrivateKeyParameters,
-        myPubDer: ByteArray
+        myPubDer: ByteArray,
+        kem1024Priv: MLKEMPrivateKeyParameters? = null
     ): DirectMsg? {
         return try {
             val p = line.split("|")
-            if (p.size != 6) return null
-            val idBytes = ub(p[0])
-            val ephPub = ub(p[2])
-            val kemCt = ub(p[3])
-            val iv = ub(p[4])
-            val ct = ub(p[5])
-            if (idBytes.size != PKT_ID_LEN || ephPub.isEmpty() || kemCt.size != KEM_CT_LEN ||
+            val versioned = p.size == 9 && p[0] == "D" && p[1] == "2"
+            if (!versioned && p.size != 6) return null
+            val kemVersion = if (versioned) p[2].toIntOrNull() ?: return null else 768
+            if (kemVersion != 768 && kemVersion != 1024) return null
+            val idBytes = ub(p[if (versioned) 3 else 0])
+            val ephPub = ub(p[if (versioned) 5 else 2])
+            val kemCt = ub(p[if (versioned) 6 else 3])
+            val iv = ub(p[if (versioned) 7 else 4])
+            val ct = ub(p[if (versioned) 8 else 5])
+            val expectedCtLen = if (kemVersion == 1024) KEM_1024_CT_LEN else KEM_CT_LEN
+            if (idBytes.size != PKT_ID_LEN || ephPub.isEmpty() || kemCt.size != expectedCtLen ||
                 iv.size != 12 || ct.isEmpty()
             ) return null
 
             val ecdh = ecdhSecret(priv, ephPub)
-            val kemSecret = MLKEMExtractor(kemPriv).extractSecret(kemCt)
-            val aes = deriveHybridAes(ecdh, kemSecret, ephPub, kemCt)
+            val selectedKemPriv = if (kemVersion == 1024) {
+                kem1024Priv ?: return null
+            } else {
+                kemPriv
+            }
+            val kemSecret = MLKEMExtractor(selectedKemPriv).extractSecret(kemCt)
+            val aes = if (versioned) {
+                deriveVersionedHybridAes(ecdh, kemSecret, ephPub, myPubDer, kemCt, kemVersion)
+            } else {
+                deriveLegacyHybridAes(ecdh, kemSecret, ephPub, kemCt)
+            }
 
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, aes, GCMParameterSpec(128, iv))
@@ -309,7 +457,12 @@ object MeshCrypto {
             val senderPub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(senderDer))
             val verifier = Signature.getInstance("SHA256withECDSA")
             verifier.initVerify(senderPub)
-            verifier.update(sigInput(idBytes, myPubDer, senderDer, body, tsBytes))
+            verifier.update(
+                sigInput(
+                    idBytes, myPubDer, senderDer, body, tsBytes,
+                    if (versioned) 2 else 1, kemVersion
+                )
+            )
             if (!verifier.verify(sig)) return null
 
             // The timestamp is authenticated by the signature: reject stale or future packets.
@@ -396,11 +549,15 @@ class Core private constructor(private val appCtx: Context) {
 
     // Each contact's ML-KEM public key (base64), guarded by the same lock as contacts.
     private val kemKeys = LinkedHashMap<String, String>()
+    private val kem1024Keys = LinkedHashMap<String, String>()
+    private val versionedContacts = LinkedHashSet<String>()
 
     // Each contact's PUB frame signature (base64), so it can be forwarded to other devices.
     private val pubSigs = LinkedHashMap<String, String>()
+    private val pubV2Sigs = LinkedHashMap<String, String>()
     val verified = LinkedHashSet<String>()
     private val relayStore = LinkedHashMap<String, String>()
+    private val kem1024Contacts = LinkedHashSet<String>()
 
     // Limits concurrent incoming Bluetooth connections.
     private val connSlots = java.util.concurrent.Semaphore(MAX_CONNS)
@@ -473,6 +630,9 @@ class Core private constructor(private val appCtx: Context) {
         appLock = prefs.getBoolean("app_lock", false)
         groupMode = prefs.getBoolean("group_mode", false)
         groupName = cleanName(prefs.getString("group_name", "mesh-room") ?: "mesh-room").ifEmpty { "mesh-room" }
+        synchronized(kem1024Contacts) {
+            prefs.getStringSet("kem1024_contacts", emptySet())?.let { kem1024Contacts.addAll(it) }
+        }
         synchronized(verified) {
             prefs.getStringSet("verified_keys", emptySet())?.let { verified.addAll(it) }
         }
@@ -501,6 +661,23 @@ class Core private constructor(private val appCtx: Context) {
                     if (k.isNotEmpty() && v.isNotEmpty()) pubSigs[k] = v
                 }
             }
+            prefs.getStringSet("saved_kem1024", emptySet())?.forEach { entry ->
+                val idx = entry.indexOf("::")
+                if (idx > 0) {
+                    val k = entry.substring(0, idx)
+                    val v = entry.substring(idx + 2)
+                    if (k.isNotEmpty() && v.isNotEmpty()) kem1024Keys[k] = v
+                }
+            }
+            prefs.getStringSet("saved_sig_v2", emptySet())?.forEach { entry ->
+                val idx = entry.indexOf("::")
+                if (idx > 0) {
+                    val k = entry.substring(0, idx)
+                    val v = entry.substring(idx + 2)
+                    if (k.isNotEmpty() && v.isNotEmpty()) pubV2Sigs[k] = v
+                }
+            }
+            versionedContacts.addAll(kem1024Keys.keys)
         }
     }
 
@@ -598,14 +775,45 @@ class Core private constructor(private val appCtx: Context) {
             kemPub = kemPubBytes
         }
 
+        val sealedKem1024 = prefs.getString("sealed_kem1024_priv", null)
+        val kem1024PubStr = prefs.getString("kem1024_pub", null)
+        var kem1024PrivBytes: ByteArray? = null
+        var kem1024PubBytes: ByteArray? = null
+        if (!sealedKem1024.isNullOrEmpty() && !kem1024PubStr.isNullOrEmpty()) {
+            kem1024PrivBytes = unsealPrivKey(sealedKem1024)
+            kem1024PubBytes = ub(kem1024PubStr)
+        }
+        val kem1024Priv: MLKEMPrivateKeyParameters
+        val kem1024Pub: ByteArray
+        if (kem1024PrivBytes == null || kem1024PubBytes == null ||
+            kem1024PubBytes.size != MeshCrypto.KEM_1024_PUB_LEN
+        ) {
+            val (kPriv, kPub) = MeshCrypto.newKemKeys(MLKEMParameters.ml_kem_1024)
+            kem1024Priv = kPriv
+            kem1024Pub = kPub.encoded
+            prefs.edit()
+                .putString("sealed_kem1024_priv", sealPrivKey(kPriv.encoded))
+                .putString("kem1024_pub", b64(kem1024Pub))
+                .apply()
+        } else {
+            kem1024Priv = MeshCrypto.kem1024PrivFromBytes(kem1024PrivBytes)
+            kem1024Pub = kem1024PubBytes
+            kem1024PrivBytes.fill(0)
+        }
+
         val privKey = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(finalPriv))
+        privBytes?.fill(0)
+        kemPrivBytes?.fill(0)
+        finalPriv.fill(0)
         val digest = MessageDigest.getInstance("SHA-256").digest(finalPub)
         return IdentityBundle(
             priv = privKey,
             pubDer = finalPub,
             bundle = digest,
             kemPriv = kemPriv,
-            kemPub = kemPub
+            kemPub = kemPub,
+            kem1024Priv = kem1024Priv,
+            kem1024Pub = kem1024Pub
         )
     }
 
@@ -722,7 +930,10 @@ class Core private constructor(private val appCtx: Context) {
                     ?: return@synchronized false
                 contacts.remove(victim)
                 kemKeys.remove(victim)
+                kem1024Keys.remove(victim)
                 pubSigs.remove(victim)
+                pubV2Sigs.remove(victim)
+                versionedContacts.remove(victim)
             }
             val prevName = contacts[cleanKey]
             val prevKem = kemKeys[cleanKey]
@@ -741,6 +952,67 @@ class Core private constructor(private val appCtx: Context) {
                 false
             }
         }
+
+        fun learnContactV2(
+            key: String,
+            rawName: String,
+            kemKey: String,
+            kem1024Key: String,
+            sigB64: String
+        ) {
+            val cleanKey = key.trim()
+            if (cleanKey.isEmpty() || cleanKey == b64(ident.pubDer)) return
+            if (rawName.isEmpty() || rawName != cleanName(rawName)) return
+            val ecDer = ub(cleanKey)
+            val kem768Bytes = ub(kemKey)
+            val kem1024Bytes = ub(kem1024Key)
+            val sig = ub(sigB64)
+            if (ecDer.isEmpty() || ecDer.size > 200 ||
+                kem768Bytes.size != MeshCrypto.KEM_PUB_LEN ||
+                kem1024Bytes.size != MeshCrypto.KEM_1024_PUB_LEN ||
+                sig.isEmpty() || sig.size > 100
+            ) return
+            if (!MeshCrypto.verifyPubV2(rawName, ecDer, kem768Bytes, kem1024Bytes, sig)) return
+
+            val changed = synchronized(contacts) {
+                if (!contacts.containsKey(cleanKey) && contacts.size >= MAX_CONTACTS) return@synchronized false
+                val changed = kem1024Keys[cleanKey] != kem1024Key ||
+                    pubV2Sigs[cleanKey] != sigB64 || contacts[cleanKey] != rawName
+                contacts[cleanKey] = rawName
+                kemKeys[cleanKey] = kemKey
+                kem1024Keys[cleanKey] = kem1024Key
+                pubV2Sigs[cleanKey] = sigB64
+                versionedContacts.add(cleanKey)
+                if (changed) {
+                    prefs.edit()
+                        .putStringSet("saved_contacts", contacts.map { "${it.key}::${it.value}" }.toSet())
+                        .putStringSet("saved_kem", kemKeys.map { "${it.key}::${it.value}" }.toSet())
+                        .putStringSet("saved_kem1024", kem1024Keys.map { "${it.key}::${it.value}" }.toSet())
+                        .putStringSet("saved_sig_v2", pubV2Sigs.map { "${it.key}::${it.value}" }.toSet())
+                        .apply()
+                }
+                changed
+            }
+            if (changed) {
+                ui?.onContacts()
+                say("[+] Contact supports protocol v2: $rawName", GREEN)
+            }
+        }
+
+        fun setKem1024ForContact(key: String, enabled: Boolean): Boolean {
+            synchronized(contacts) {
+                if (enabled && (key !in versionedContacts || kem1024Keys[key].isNullOrEmpty())) {
+                    return false
+                }
+            }
+            synchronized(kem1024Contacts) {
+                if (enabled) kem1024Contacts.add(key) else kem1024Contacts.remove(key)
+                prefs.edit().putStringSet("kem1024_contacts", HashSet(kem1024Contacts)).apply()
+            }
+            return true
+        }
+
+        fun usesKem1024(key: String): Boolean = synchronized(kem1024Contacts) { key in kem1024Contacts }
         if (changed) {
             ui?.onContacts()
             say("[+] Contact: $name", GREEN)
@@ -781,13 +1053,37 @@ class Core private constructor(private val appCtx: Context) {
                     return@Thread
                 }
 
-                val recipKem = synchronized(contacts) { kemKeys[recip] }?.let { ub(it) }
-                if (recipKem == null || recipKem.size != MeshCrypto.KEM_PUB_LEN) {
+                val recipientKeys = synchronized(contacts) {
+                    Triple(
+                        recip in versionedContacts,
+                        kemKeys[recip],
+                        kem1024Keys[recip]
+                    )
+                }
+                val kemVersion = if (usesKem1024(recip)) 1024 else 768
+                val recipKem = (if (kemVersion == 1024) recipientKeys.third else recipientKeys.second)
+                    ?.let { ub(it) }
+                val expectedLen = if (kemVersion == 1024) {
+                    MeshCrypto.KEM_1024_PUB_LEN
+                } else {
+                    MeshCrypto.KEM_PUB_LEN
+                }
+                if (recipKem == null || recipKem.size != expectedLen) {
                     say("[!] Contact has not sent an ML-KEM key yet (both phones must run the latest version)", YEL)
                     return@Thread
                 }
 
-                val wrapped = MeshCrypto.wrap(text, recipDer, recipKem, ident.priv, ident.pubDer, ttl = 6)
+                val wrapped = if (recipientKeys.first) {
+                    MeshCrypto.wrapVersioned(
+                        text, recipDer, recipKem, ident.priv, ident.pubDer, kemVersion, ttl = 6
+                    )
+                } else {
+                    if (kemVersion == 1024) {
+                        say("[!] ML-KEM-1024 requires the contact to support protocol v2", YEL)
+                        return@Thread
+                    }
+                    MeshCrypto.wrap(text, recipDer, recipKem, ident.priv, ident.pubDer, ttl = 6)
+                }
                 putRelay(wrapped, relayKey(wrapped))
                 pushItem(ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN))
             } catch (e: Exception) {
@@ -802,8 +1098,12 @@ class Core private constructor(private val appCtx: Context) {
     // reuses a real packet's ID therefore cannot block the real one.
     private fun relayKey(line: String): String? {
         val p = line.split("|")
-        if (p.size != 6) return null
-        val joined = "${p[0]}|${p[2]}|${p[3]}|${p[4]}|${p[5]}"
+        val joined = when {
+            p.size == 6 -> "${p[0]}|${p[2]}|${p[3]}|${p[4]}|${p[5]}"
+            p.size == 9 && p[0] == "D" && p[1] == "2" ->
+                "${p[0]}|${p[1]}|${p[2]}|${p[3]}|${p[5]}|${p[6]}|${p[7]}|${p[8]}"
+            else -> return null
+        }
         return b64(MessageDigest.getInstance("SHA-256").digest(joined.toByteArray(Charsets.UTF_8)))
     }
 
@@ -877,6 +1177,10 @@ class Core private constructor(private val appCtx: Context) {
                 // PUB|name|ecKey|mlKemKey|signature
                 if (p.size == 5) learnContact(p[2], p[1], p[3], p[4])
             }
+            "PUB2" -> {
+                // PUB2|name|ecKey|mlKem768|mlKem1024|signature
+                if (p.size == 6) learnContactV2(p[2], p[1], p[3], p[4], p[5])
+            }
             "GRP" -> {
                 // GRP|ecKey|room|timestamp|body|signature
                 if (p.size == 6 && groupMode) {
@@ -884,10 +1188,11 @@ class Core private constructor(private val appCtx: Context) {
                 }
             }
             else -> {
-                // id|ttl|ephPub|kemCt|iv|ct
-                if (p.size != 6) return
-                val pktId = p[0]
-                val ttl = p[1].toIntOrNull() ?: return
+                val versioned = p.size == 9 && p[0] == "D" && p[1] == "2"
+                if (!versioned && p.size != 6) return
+                val pktId = p[if (versioned) 3 else 0]
+                val ttlIndex = if (versioned) 4 else 1
+                val ttl = p[ttlIndex].toIntOrNull() ?: return
                 if (ttl < 0 || ttl > 16) return
                 val rk = relayKey(line) ?: return
 
@@ -905,11 +1210,19 @@ class Core private constructor(private val appCtx: Context) {
                 }
                 if (!isNew) return
 
-                val opened = MeshCrypto.open(line, ident.priv, ident.kemPriv, ident.pubDer)
+                val opened = MeshCrypto.open(
+                    line, ident.priv, ident.kemPriv, ident.pubDer, ident.kem1024Priv
+                )
                 if (opened != null) {
                     // This packet is for us: do not forward it again (TTL 0).
                     synchronized(relayStore) {
-                        relayStore[rk] = listOf(pktId, "0", p[2], p[3], p[4], p[5]).joinToString("|")
+                        if (versioned) {
+                            val forwarded = p.toMutableList()
+                            forwarded[ttlIndex] = "0"
+                            relayStore[rk] = forwarded.joinToString("|")
+                        } else {
+                            relayStore[rk] = listOf(pktId, "0", p[2], p[3], p[4], p[5]).joinToString("|")
+                        }
                     }
                     if (!firstSeenIn(seenDirect, rk, DIRECT_SEEN_MAX)) return
 
@@ -1059,17 +1372,31 @@ class Core private constructor(private val appCtx: Context) {
                 ).ifEmpty { "Node" }
                 val mySig = MeshCrypto.signPub(ident.priv, myName, ident.pubDer, ident.kemPub)
                 writer.write("PUB|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}|${b64(mySig)}\n")
+                val myV2Sig = MeshCrypto.signPubV2(
+                    ident.priv, myName, ident.pubDer, ident.kemPub, ident.kem1024Pub
+                )
+                writer.write(
+                    "PUB2|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}|" +
+                        "${b64(ident.kem1024Pub)}|${b64(myV2Sig)}\n"
+                )
 
                 // Forward the contacts we know, with their original signatures.
                 val contactSnap = synchronized(contacts) {
                     contacts.entries.mapNotNull { e ->
                         val kem = kemKeys[e.key]
                         val sg = pubSigs[e.key]
-                        if (kem != null && sg != null) listOf(e.key, e.value, kem, sg) else null
+                        val kem1024 = kem1024Keys[e.key]
+                        val sigV2 = pubV2Sigs[e.key]
+                        if (kem != null && sg != null) {
+                            listOf(e.key, e.value, kem, sg, kem1024.orEmpty(), sigV2.orEmpty())
+                        } else null
                     }
                 }
                 for (c in contactSnap) {
                     writer.write("PUB|${c[1]}|${c[0]}|${c[2]}|${c[3]}\n")
+                    if (c[4].isNotEmpty() && c[5].isNotEmpty()) {
+                        writer.write("PUB2|${c[1]}|${c[0]}|${c[2]}|${c[4]}|${c[5]}\n")
+                    }
                 }
 
                 val relaySnap = synchronized(relayStore) { relayStore.values.toList() }
@@ -1081,17 +1408,13 @@ class Core private constructor(private val appCtx: Context) {
                         if (parts.size == 6 && gts != null && MeshCrypto.timestampFresh(gts)) {
                             writer.write("$rawLine\n")
                         }
-                    } else if (parts.size == 6) {
-                        val ttl = parts[1].toIntOrNull() ?: 0
+                    } else if (parts.size == 6 || (parts.size == 9 && parts[0] == "D" && parts[1] == "2")) {
+                        val ttlIndex = if (parts.size == 9) 4 else 1
+                        val ttl = parts[ttlIndex].toIntOrNull() ?: 0
                         if (ttl > 0) {
-                            val nextLine = listOf(
-                                parts[0],
-                                (ttl - 1).toString(),
-                                parts[2],
-                                parts[3],
-                                parts[4],
-                                parts[5]
-                            ).joinToString("|")
+                            val nextParts = parts.toMutableList()
+                            nextParts[ttlIndex] = (ttl - 1).toString()
+                            val nextLine = nextParts.joinToString("|")
                             writer.write("$nextLine\n")
                         }
                     }

@@ -9,30 +9,41 @@
 |---|---|
 | Identity and signatures | ECDSA, P-256, SHA-256 |
 | Classical key agreement | ECDH, P-256 |
-| Post-quantum key agreement | ML-KEM-768 (FIPS 203), BouncyCastle |
-| Key derivation (direct messages) | HMAC-SHA256 extract-and-expand over both secrets |
+| Post-quantum key agreement | ML-KEM-768 or ML-KEM-1024 (FIPS 203), BouncyCastle |
+| Key derivation (direct messages) | Versioned HKDF-SHA256 over ECDH || ML-KEM |
 | Message encryption | AES-256-GCM, random 96-bit IV |
 | Group key from passphrase | PBKDF2-HMAC-SHA256, 100,000 iterations |
 | Private key storage | Sealed with an AES-256-GCM key in Android Keystore |
 
 ## Direct messages
 
-Every device has a long-term EC identity key and a long-term ML-KEM key.
-To send a message:
+Every device has a long-term EC identity key and ML-KEM-768 and ML-KEM-1024
+keys. The signed `PUB2` capability frame announces both KEM public keys;
+legacy `PUB` announcements and packets continue to be accepted. Version 2
+packets are sent only to contacts which have announced `PUB2`.
+
+To send a version 2 message:
 
 1. A fresh ephemeral EC key pair is made for this message and used for ECDH
    with the recipient's EC public key.
-2. ML-KEM encapsulates a second secret to the recipient's ML-KEM public key.
-3. The AES key is derived from **both** secrets, bound to the ephemeral
-   public key and the KEM ciphertext. An attacker has to break both ECDH
-   and ML-KEM to read the message.
+2. ML-KEM-768 or ML-KEM-1024 encapsulates a second secret to the recipient's
+   matching public key. ML-KEM-768 remains the default; the sender can select
+   ML-KEM-1024 for a contact that announced support.
+3. HKDF-SHA256 extracts from the ordered input `ECDH || ML-KEM`, then expands
+   with the protocol label, version, KEM identifier, both EC public keys,
+   ciphertext transcript, and an AES-specific key label.
 4. The inner payload holds the sender's public key, an ECDSA signature and
    the text. The signature covers the packet ID, recipient key, sender key
    and text, so a message cannot be redirected to another recipient or
    forged by a relay.
 5. The payload is zero-padded to 256, 512, 2048 or 4096 bytes to hide the
    exact length.
-6. The result is encrypted with AES-256-GCM.
+6. The result is encrypted with AES-256-GCM using a fresh per-message
+   ephemeral hybrid key and random 96-bit nonce.
+
+The version 1 six-field packet format and its original key derivation remain
+supported for contacts which have not announced version 2. Version 2 uses an
+explicit `D|2|kem-id|...` prefix.
 
 Wire format: `id|ttl|ephPub|kemCt|iv|ct` (base64 fields). Nothing in a packet
 names the sender or the recipient. The sender is inside the ciphertext, and
