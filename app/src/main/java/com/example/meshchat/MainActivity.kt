@@ -982,10 +982,20 @@ class MainActivity : Activity(), UiHook {
         val jitterIndex = menuItems.size
         menuItems.add("${I18n.menuJitter(l)}: ${jitterName(core.jitterLevel)}")
 
+        val gostIndex = menuItems.size
+        menuItems.add("Kuznyechik (GOST) layer: ${if (core.gostLayer) "ON" else "OFF"}")
+
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
             .setItems(menuItems.toTypedArray()) { _, which ->
-                if (which == jitterIndex) {
+                if (which == gostIndex) {
+                    core.updateGostLayer(!core.gostLayer)
+                    core.say(
+                        if (core.gostLayer) "[ok] Kuznyechik layer enabled"
+                        else "[ok] Kuznyechik layer disabled",
+                        GREEN
+                    )
+                } else if (which == jitterIndex) {
                     jitterDialog()
                 } else if (which == contactShareIndex) {
                     core.updateContactSharing(!core.shareContactDirectory)

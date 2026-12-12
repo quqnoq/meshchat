@@ -22,6 +22,18 @@ class GroupPaddingTest {
         }
     }
 
+    @Test
+    fun kuznyechikLayerRoundTripsAndKeepsOneSize() {
+        for (double in listOf(false, true)) {
+            val sizes = listOf("a", "x".repeat(200)).map { text ->
+                val sealed = MeshCrypto.groupSealArgon2Raw(room, pass, text, double, true)
+                assertEquals(text, MeshCrypto.groupOpenArgon2Raw(room, pass, sealed, double, true))
+                sealed.size
+            }
+            assertEquals(1, sizes.toSet().size)
+        }
+    }
+
     // Builds a body the way released versions did (no padding) and opens it.
     @Test
     fun unpaddedOldFormatIsStillReadable() {
