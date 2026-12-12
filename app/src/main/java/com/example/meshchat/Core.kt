@@ -747,9 +747,56 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    // ---------- PIN ----------
+
+    // 12-character PIN (60 bits) from SHA-256 of the EC public key.
+    private fun pinOf(pubDer: ByteArray): String {
+        val abc = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        val h = MessageDigest.getInstance("SHA-256").digest(pubDer)
+        var bits = 0L
+        for (i in 0 until 8) bits = (bits shl 8) or (h[i].toLong() and 0xFF)
+        return (0 until 12)
+            .map { abc[((bits ushr (59 - 5 * it)) and 31).toInt()] }
+            .joinToString("")
+            .chunked(4)
+            .joinToString("-")
+    }
+
+    private fun cleanPin(s: String): String =
+        s.uppercase()
+            .replace('O', '0').replace('I', '1').replace('L', '1')
+            .filter { it.isLetterOrDigit() }
+
+    // Chat commands "/pin" and "/add XXXX-XXXX-XXXX". True = do not send the text.
+    private fun handlePinCommand(text: String): Boolean {
+        val parts = text.trim().split(Regex("\\s+"), limit = 2)
+        when (parts[0].lowercase()) {
+            "/pin" -> say("[ok] PIN saya: ${pinOf(ident.pubDer)}", GREEN)
+            "/add" -> {
+                val want = cleanPin(parts.getOrElse(1) { "" })
+                if (want.length != 12) {
+                    say("[!] Format: /add XXXX-XXXX-XXXX", YEL)
+                    return true
+                }
+                val keys = synchronized(contacts) { contacts.keys.toList() }
+                val key = keys.firstOrNull { cleanPin(pinOf(ub(it))) == want }
+                if (key == null) {
+                    say("[!] PIN belum ketemu. Dekatkan HP, tunggu, lalu coba lagi", YEL)
+                } else {
+                    setVerified(key, true)
+                    say("[ok] Terverifikasi: ${label(key)}", GREEN)
+                }
+            }
+            else -> return false
+        }
+        return true
+    }
+
     fun send(text: String, targetKey: String?, onDone: () -> Unit) {
         Thread {
             try {
+                if (handlePinCommand(text)) return@Thread
+
                 val payload = text.toByteArray(Charsets.UTF_8)
                 if (payload.size > MAX_BYTES) {
                     say("[!] Message exceeds the $MAX_BYTES byte limit", YEL)
