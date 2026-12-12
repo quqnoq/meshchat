@@ -946,7 +946,7 @@ class MainActivity : Activity(), UiHook {
     fun showMenu() {
         if (locked || isFinishing || isDestroyed) return
         val l = core.lang
-        val items = arrayOf(
+        val menuItems = mutableListOf(
             if (core.groupMode) {
                 "${I18n.modeGroup(l)} -> ${I18n.modeContact(l)}"
             } else {
@@ -959,10 +959,15 @@ class MainActivity : Activity(), UiHook {
             plain(I18n.lockBtn(l, core.appLock)),
             I18n.menuProfile(l)
         )
+        if (!core.groupMode) {
+            val key = selectedKey()
+            val enabled = key != null && core.usesKem1024(key)
+            menuItems.add(if (enabled) "ML-KEM-1024: ON" else "ML-KEM-1024: OFF")
+        }
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setItems(items) { _, which ->
+            .setItems(menuItems.toTypedArray()) { _, which ->
                 when (which) {
                     0 -> {
                         core.updateGroupMode(!core.groupMode)
@@ -975,6 +980,25 @@ class MainActivity : Activity(), UiHook {
                     4 -> langDialog()
                     5 -> toggleLock()
                     6 -> profileDialog()
+                    7 -> {
+                        val key = selectedKey()
+                        if (key == null) {
+                            core.say(I18n.needInput(core.lang), YEL)
+                        } else {
+                            val enabled = !core.usesKem1024(key)
+                            if (!core.setKem1024ForContact(key, enabled)) {
+                                core.say(
+                                    "[!] This contact has not announced ML-KEM-1024 support",
+                                    YEL
+                                )
+                            } else {
+                                core.say(
+                                    if (enabled) "[ok] ML-KEM-1024 selected" else "[ok] ML-KEM-768 selected",
+                                    GREEN
+                                )
+                            }
+                        }
+                    }
                 }
             }
             .show()
