@@ -103,9 +103,11 @@ shows a warning.
 - **No forward secrecy.** Messages are encrypted to the recipient's
   long-term keys. If those keys are extracted from a phone, recorded
   traffic can be decrypted.
-- **Signatures are not post-quantum.** ECDSA could be broken by a future
-  quantum computer, which would allow forgery. Confidentiality stays
-  protected by ML-KEM.
+- **Post-quantum signatures (experimental).** Announcements, direct messages
+  and group messages also carry an ML-DSA-65 signature. It is required only
+  from senders whose ML-DSA key this phone has already stored. The first key
+  seen is kept and is not part of the displayed fingerprint, so an attacker
+  able to break ECDSA before that first exchange could substitute a key.
 - **First-contact trust.** Unverified contacts can be impersonated.
 - **Replay.** Duplicate detection uses small in-memory caches (512 and 256
   entries) that reset when the app restarts. Messages carry no timestamp,
@@ -146,7 +148,7 @@ shows a warning.
 3. Replay protection that survives restarts (timestamps or counters).
 4. Forward secrecy (for example one-time prekeys or a ratchet).
 5. Stronger group keys (random salt, per-member keys).
-6. Post-quantum signatures when practical.
+6. Include the ML-DSA key in the verified fingerprint.
 7. Independent review of the crypto code.
 
 ## Reporting vulnerabilities
