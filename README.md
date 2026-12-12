@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/logo.svg" width="160" alt="MeshChat">
-</p>
-
 # MeshChat
 
 [![Build MeshChat](https://github.com/quqnoq/meshchat/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/quqnoq/meshchat/actions/workflows/build.yml)
@@ -43,6 +39,7 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 - Contact directory forwarding is disabled by default; local chat history remains in memory and is not stored in a database
 - Background Bluetooth mesh service (`MeshService`) with a relay store for multi-hop forwarding of direct messages across paired devices
 - Duplicate message suppression for both direct and group messages
+- Encrypted group messages are padded to fixed sizes, and queued messages are sent after a random delay (adjustable or off in the menu)
 
 ### Appearance
 
