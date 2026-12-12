@@ -1,10 +1,27 @@
 package com.example.meshchat
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ChaCha20Poly1305SuiteTest {
+    @Test
+    fun argon2idIsDeterministicForSaltAndSeparatesDifferentSalts() {
+        val passphrase = "correct horse battery".toByteArray()
+        val saltA = ByteArray(16) { it.toByte() }
+        val saltB = ByteArray(16) { (it + 1).toByte() }
+
+        val first = MeshCrypto.deriveArgon2id(passphrase, saltA)
+        val repeated = MeshCrypto.deriveArgon2id(passphrase, saltA)
+        val otherSalt = MeshCrypto.deriveArgon2id(passphrase, saltB)
+
+        assertEquals(32, first.size)
+        assertArrayEquals(first, repeated)
+        assertFalse(first.contentEquals(otherSalt))
+    }
+
     @Test
     fun matchesRfc8439AeadTestVector() {
         val key = hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")

@@ -12,8 +12,9 @@
 | Post-quantum key agreement | ML-KEM-768 or ML-KEM-1024 (FIPS 203), BouncyCastle |
 | Key derivation (direct messages) | Versioned HKDF-SHA256 over ECDH || ML-KEM |
 | Message encryption | AES-256-GCM; optional ChaCha20-Poly1305 inner layer |
-| Group key from passphrase | PBKDF2-HMAC-SHA256, 100,000 iterations |
-| Private key storage | Sealed with an AES-256-GCM key in Android Keystore |
+| New group key from passphrase | Argon2id, 32 MiB, 3 iterations, random 16-byte salt |
+| Legacy group messages | PBKDF2-HMAC-SHA256, 600,000 iterations (read-only compatibility) |
+| Private key storage | AES-256-GCM wrapping key in Android Keystore; StrongBox preferred |
 
 ## Direct messages
 
@@ -66,10 +67,11 @@ mark the contact as verified (shown with a check mark).
 
 ## Group chat
 
-A room key is derived from room name and passphrase with PBKDF2. Messages
-normally use AES-256-GCM with the room name as authenticated data. The
-optional `E3:` format uses ChaCha20-Poly1305 inside AES-256-GCM with separate
-HKDF-derived keys and a per-message salt; older `E:` messages remain readable.
+New group messages derive a key with Argon2id and a fresh random salt carried
+with the ciphertext. `E2:` messages use AES-256-GCM; `E4:` messages use
+ChaCha20-Poly1305 inside AES-256-GCM with separate HKDF-derived keys. Legacy
+`E:` and `E3:` frames remain readable using the prior PBKDF2 KDF; new messages
+no longer use PBKDF2.
 
 If no passphrase is set, group messages are sent **unencrypted**. The app
 shows a warning.
@@ -77,9 +79,13 @@ shows a warning.
 ## Storage
 
 - Private keys are encrypted with a Keystore-held AES key before they are
-  saved. The Keystore key is not tied to user authentication.
+  saved. New wrapper keys request StrongBox where available and fall back to
+  Android Keystore when the device has no StrongBox. Existing wrapped identity
+  keys are re-encrypted under the new key before the legacy alias is removed.
 - Chat history and the relay queue are kept in memory only (history keeps
   the last 400 items) and are lost when the app is closed.
+- The app has no message database, so there is no persisted chat database to
+  encrypt.
 - The manifest sets `allowBackup=false`.
 
 ## What it protects
@@ -120,9 +126,10 @@ shows a warning.
   to be announced to establish direct chats. Bluetooth itself may expose
   transport metadata, and group frames still reveal the room name and sender
   key.
-- **Group passphrases.** The PBKDF2 salt comes from the room name, so weak
-  passphrases can be guessed offline from captured traffic. Everyone with
-  the passphrase can read everything, and members cannot be removed.
+- **Group passphrases.** New frames use per-message random Argon2id salts, but
+  weak passphrases remain vulnerable to offline guessing. Historical PBKDF2
+  frames used a salt derived from the room name. Everyone with the passphrase
+  can read group messages, and members cannot be removed.
 - **Compromised phone.** Malware or a rooted device can read messages and
   keys.
 
