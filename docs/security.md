@@ -11,7 +11,7 @@
 | Classical key agreement | ECDH, P-256 |
 | Post-quantum key agreement | ML-KEM-768 or ML-KEM-1024 (FIPS 203), BouncyCastle |
 | Key derivation (direct messages) | Versioned HKDF-SHA256 over ECDH || ML-KEM |
-| Message encryption | AES-256-GCM; optional ChaCha20-Poly1305 inner layer |
+| Message encryption | AES-256-GCM; ChaCha20-Poly1305 inner layer (on by default) |
 | New group key from passphrase | Argon2id, 32 MiB, 3 iterations, random 16-byte salt |
 | Legacy group messages | PBKDF2-HMAC-SHA256, 600,000 iterations (read-only compatibility) |
 | Private key storage | AES-256-GCM wrapping key in Android Keystore; StrongBox preferred |
