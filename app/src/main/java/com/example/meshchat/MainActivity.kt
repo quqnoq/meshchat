@@ -991,7 +991,7 @@ class MainActivity : Activity(), UiHook {
                     6 -> profileDialog()
                     7 -> {
                         if (core.groupMode) {
-                            core.setGroupDoubleEncryption(!core.groupDoubleEncryption)
+                            core.updateGroupDoubleEncryption(!core.groupDoubleEncryption)
                             core.say(
                                 if (core.groupDoubleEncryption) {
                                     "[ok] Group ChaCha20-Poly1305 layer enabled"
