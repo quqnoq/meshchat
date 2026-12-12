@@ -108,6 +108,10 @@ shows a warning.
   from senders whose ML-DSA key this phone has already stored. The first key
   seen is kept and is not part of the displayed fingerprint, so an attacker
   able to break ECDSA before that first exchange could substitute a key.
+- **Kuznyechik layer (experimental).** On by default: Kuznyechik-CTR with
+  HMAC-Streebog-256 inside AES-GCM, for group messages and for direct messages
+  to contacts that announced support. It is a custom composition that has not
+  been reviewed, and it adds nothing against weak passphrases or stolen keys.
 - **First-contact trust.** Unverified contacts can be impersonated.
 - **Replay.** Duplicate detection uses small in-memory caches (512 and 256
   entries) that reset when the app restarts. Messages carry no timestamp,
