@@ -49,7 +49,9 @@ data class IdentityBundle(
     val kemPriv: MLKEMPrivateKeyParameters,
     val kemPub: ByteArray,
     val kem1024Priv: MLKEMPrivateKeyParameters,
-    val kem1024Pub: ByteArray
+    val kem1024Pub: ByteArray,
+    val pqPriv: ByteArray,
+    val pqPub: ByteArray
 )
 
 // Result of opening a direct message whose signature is valid.
@@ -167,7 +169,20 @@ object MeshCrypto {
         return out.toByteArray()
     }
 
-    private fun grpSigInput(senderDer: ByteArray, room: String, body: String, ts: Long): ByteArray {
+    fun pubPqSigInput(name: String, ecDer: ByteArray, pqPub: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        putBlock(out, "meshchat-pub-v3".toByteArray(Charsets.UTF_8))
+        putBlock(out, name.toByteArray(Charsets.UTF_8))
+        putBlock(out, ecDer)
+        putBlock(out, pqPub)
+        return out.toByteArray()
+    }
+
+    fun signPubPq(priv: PrivateKey, data: ByteArray): ByteArray = signData(priv, data)
+
+    fun verifyPubPq(ecDer: ByteArray, data: ByteArray, sig: ByteArray): Boolean = verifyData(ecDer, data, sig)
+
+    fun grpSigInput(senderDer: ByteArray, room: String, body: String, ts: Long): ByteArray {
         val out = ByteArrayOutputStream()
         putBlock(out, GRP_SIG_TAG.toByteArray(Charsets.UTF_8))
         putBlock(out, senderDer)
@@ -426,7 +441,8 @@ object MeshCrypto {
         senderPubDer: ByteArray,
         kemVersion: Int,
         useChaCha: Boolean = false,
-        ttl: Int = 6
+        ttl: Int = 6,
+        pqPriv: ByteArray? = null
     ): String {
         require(kemVersion == 768 || kemVersion == 1024)
         val protocolVersion = if (useChaCha) 3 else 2
@@ -446,6 +462,11 @@ object MeshCrypto {
         putBlock(inner, sig)
         putBlock(inner, body)
         putBlock(inner, tsBytes)
+        // Extra trailing block: older versions stop reading after the timestamp.
+        if (pqPriv != null) {
+            val signed = sigInput(id, recipDer, senderPubDer, body, tsBytes, protocolVersion, kemVersion)
+            putBlock(inner, PqSign.sign(pqPriv, signed))
+        }
         val innerBytes = inner.toByteArray()
         val padded = Padding.pad(innerBytes)
         val ephPub = eph.public.encoded
@@ -511,7 +532,8 @@ object MeshCrypto {
         priv: PrivateKey,
         kemPriv: MLKEMPrivateKeyParameters,
         myPubDer: ByteArray,
-        kem1024Priv: MLKEMPrivateKeyParameters? = null
+        kem1024Priv: MLKEMPrivateKeyParameters? = null,
+        pqKeyOf: (ByteArray) -> ByteArray? = { null }
     ): DirectMsg? {
         return try {
             val p = line.split("|")
@@ -601,6 +623,12 @@ object MeshCrypto {
                 )
             )
             if (!verifier.verify(sig)) return null
+            val pqSig = readBlock(pt, pos) ?: ByteArray(0)
+            val signed = sigInput(
+                idBytes, myPubDer, senderDer, body, tsBytes,
+                protocolVersion, kemVersion
+            )
+            if (!PqSign.accepts(pqKeyOf(senderDer), signed, pqSig)) return null
 
             // The timestamp is authenticated by the signature: reject stale or future packets.
             val ts = bytesToLong(tsBytes)
@@ -845,6 +873,9 @@ class Core private constructor(private val appCtx: Context) {
     private val pubV2Sigs = LinkedHashMap<String, String>()
     val verified = LinkedHashSet<String>()
     private val relayStore = LinkedHashMap<String, String>()
+
+    // Each contact's signed PUB3 frame, which holds its ML-DSA key. The first key is kept.
+    private val pqFrames = LinkedHashMap<String, String>()
     private val kem1024Contacts = LinkedHashSet<String>()
     // ChaCha20 is on by default; only contacts switched off by the user are stored.
     private val chachaOffContacts = LinkedHashSet<String>()
@@ -972,6 +1003,10 @@ class Core private constructor(private val appCtx: Context) {
                 }
             }
             versionedContacts.addAll(kem1024Keys.keys)
+            prefs.getStringSet("saved_pq", emptySet())?.forEach { frame ->
+                val p = frame.split("|")
+                if (p.size == 6) pqFrames[p[2]] = frame
+            }
         }
     }
 
@@ -1121,6 +1156,20 @@ class Core private constructor(private val appCtx: Context) {
             kem1024PrivBytes.fill(0)
         }
 
+        // ----- ML-DSA-65 key (post-quantum signatures) -----
+        val sealedPq = prefs.getString("sealed_pq_priv", null)
+        var pqPrivBytes: ByteArray? = if (sealedPq.isNullOrEmpty()) null else unsealPrivKey(sealedPq)
+        var pqPubBytes: ByteArray = ub(prefs.getString("pq_pub", null).orEmpty())
+        if (pqPrivBytes == null || pqPubBytes.size != PqSign.PUB_LEN) {
+            val (newPriv, newPub) = PqSign.newKeys()
+            pqPrivBytes = newPriv
+            pqPubBytes = newPub
+            prefs.edit()
+                .putString("sealed_pq_priv", sealPrivKey(newPriv))
+                .putString("pq_pub", b64(newPub))
+                .apply()
+        }
+
         val privKey = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(finalPriv))
         val kem768Raw = kemPriv.encoded
         val kem1024Raw = kem1024Priv.encoded
@@ -1129,6 +1178,7 @@ class Core private constructor(private val appCtx: Context) {
                 .putString("sealed_priv", sealPrivKey(finalPriv))
                 .putString("sealed_kem_priv", sealPrivKey(kem768Raw))
                 .putString("sealed_kem1024_priv", sealPrivKey(kem1024Raw))
+                .putString("sealed_pq_priv", sealPrivKey(pqPrivBytes))
                 .commit()
             check(saved) { "Could not persist encrypted identity keys" }
             val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -1148,7 +1198,9 @@ class Core private constructor(private val appCtx: Context) {
             kemPriv = kemPriv,
             kemPub = kemPub,
             kem1024Priv = kem1024Priv,
-            kem1024Pub = kem1024Pub
+            kem1024Pub = kem1024Pub,
+            pqPriv = pqPrivBytes,
+            pqPub = pqPubBytes
         )
     }
 
@@ -1267,6 +1319,7 @@ class Core private constructor(private val appCtx: Context) {
                 kem1024Keys.remove(victim)
                 pubSigs.remove(victim)
                 pubV2Sigs.remove(victim)
+                pqFrames.remove(victim)
                 versionedContacts.remove(victim)
             }
             val prevName = contacts[cleanKey]
@@ -1338,6 +1391,29 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    // PUB3|name|ecKey|mlDsaKey|ecdsaSignature|mlDsaSignature
+    private fun learnPqKey(line: String, p: List<String>) {
+        val name = p[1]
+        val key = p[2]
+        if (name.isEmpty() || name != cleanName(name)) return
+        if (synchronized(contacts) { key !in contacts || key in pqFrames }) return
+        val ecDer = ub(key)
+        val pqPub = ub(p[3])
+        if (ecDer.isEmpty() || ecDer.size > 200 || pqPub.size != PqSign.PUB_LEN) return
+        val data = MeshCrypto.pubPqSigInput(name, ecDer, pqPub)
+        if (!MeshCrypto.verifyPubPq(ecDer, data, ub(p[4]))) return
+        if (!PqSign.verify(pqPub, data, ub(p[5]))) return
+        synchronized(contacts) {
+            if (key !in contacts || key in pqFrames) return
+            pqFrames[key] = line
+            prefs.edit().putStringSet("saved_pq", HashSet(pqFrames.values)).apply()
+        }
+        say("[+] Post-quantum signatures: $name", GREEN)
+    }
+
+    private fun pqKeyOf(key: String): ByteArray? =
+        synchronized(contacts) { pqFrames[key] }?.let { ub(it.split("|")[3]) }
+
     fun setKem1024ForContact(key: String, enabled: Boolean): Boolean {
         synchronized(contacts) {
             if (enabled && (key !in versionedContacts || kem1024Keys[key].isNullOrEmpty())) {
@@ -1406,7 +1482,10 @@ class Core private constructor(private val appCtx: Context) {
                     }
                     val ts = System.currentTimeMillis()
                     val sig = MeshCrypto.signGroup(ident.priv, ident.pubDer, room, body, ts)
-                    val frame = "GRP|${b64(ident.pubDer)}|$room|$ts|$body|${b64(sig)}"
+                    val pqSig = PqSign.sign(
+                        ident.pqPriv, MeshCrypto.grpSigInput(ident.pubDer, room, body, ts)
+                    )
+                    val frame = "GRP|${b64(ident.pubDer)}|$room|$ts|$body|${b64(sig)}|${b64(pqSig)}"
                     putRelay(frame)
                     firstSeenGroup(frame)
                     val who = if (pass.isNotEmpty()) "$room 🔒" else room
@@ -1444,7 +1523,8 @@ class Core private constructor(private val appCtx: Context) {
                 val wrapped = if (recipientKeys.first) {
                     MeshCrypto.wrapVersioned(
                         text, recipDer, recipKem, ident.priv, ident.pubDer, kemVersion,
-                        useChaCha = usesChaChaForContact(recip), ttl = 6
+                        useChaCha = usesChaChaForContact(recip), ttl = 6,
+                        pqPriv = if (pqKeyOf(recip) != null) ident.pqPriv else null
                     )
                 } else {
                     if (kemVersion == 1024) {
@@ -1508,6 +1588,9 @@ class Core private constructor(private val appCtx: Context) {
         // Cheap freshness check first; the timestamp is also covered by the signature.
         if (!MeshCrypto.timestampFresh(ts)) return
         if (!MeshCrypto.verifyGroup(senderDer, room, body, ts, gsig)) return
+        val pqSig = p.getOrNull(6)?.let { ub(it) } ?: ByteArray(0)
+        val signed = MeshCrypto.grpSigInput(senderDer, room, body, ts)
+        if (!PqSign.accepts(pqKeyOf(senderKey), signed, pqSig)) return
 
         val msgText: String
         if (body.startsWith("E6:") || body.startsWith("E5:")) {
@@ -1554,7 +1637,7 @@ class Core private constructor(private val appCtx: Context) {
 
     fun onWireLine(raw: String) {
         val line = raw.trim()
-        if (line.isEmpty() || line.length > MAX_BYTES * 2 + 2048) return
+        if (line.isEmpty() || line.length > MAX_LINE_CHARS) return
         val p = line.split("|")
         when (p[0]) {
             "PUB" -> {
@@ -1565,9 +1648,12 @@ class Core private constructor(private val appCtx: Context) {
                 // PUB2|name|ecKey|mlKem768|mlKem1024|signature
                 if (p.size == 6) learnContactV2(p[2], p[1], p[3], p[4], p[5])
             }
+            "PUB3" -> {
+                if (p.size == 6) learnPqKey(line, p)
+            }
             "GRP" -> {
-                // GRP|ecKey|room|timestamp|body|signature
-                if (p.size == 6 && groupMode) {
+                // GRP|ecKey|room|timestamp|body|signature[|mlDsaSignature]
+                if (p.size in 6..7 && groupMode) {
                     handleGroupLine(line, p)
                 }
             }
@@ -1596,7 +1682,8 @@ class Core private constructor(private val appCtx: Context) {
                 if (!isNew) return
 
                 val opened = MeshCrypto.open(
-                    line, ident.priv, ident.kemPriv, ident.pubDer, ident.kem1024Priv
+                    line, ident.priv, ident.kemPriv, ident.pubDer, ident.kem1024Priv,
+                    pqKeyOf = { pqKeyOf(b64(it)) }
                 )
                 if (opened != null) {
                     // This packet is for us: do not forward it again (TTL 0).
@@ -1758,6 +1845,13 @@ class Core private constructor(private val appCtx: Context) {
                         "${b64(ident.kem1024Pub)}|${b64(myV2Sig)}\n"
                 )
 
+                val pqData = MeshCrypto.pubPqSigInput(myName, ident.pubDer, ident.pqPub)
+                writer.write(
+                    "PUB3|$myName|${b64(ident.pubDer)}|${b64(ident.pqPub)}|" +
+                        "${b64(MeshCrypto.signPubPq(ident.priv, pqData))}|" +
+                        "${b64(PqSign.sign(ident.pqPriv, pqData))}\n"
+                )
+
                 // Forward the contacts we know, with their original signatures.
                 val contactSnap = if (shareContactDirectory) {
                     synchronized(contacts) {
@@ -1779,6 +1873,11 @@ class Core private constructor(private val appCtx: Context) {
                     }
                 }
 
+                if (shareContactDirectory) {
+                    val frames = synchronized(contacts) { pqFrames.values.toList() }
+                    for (frame in frames) writer.write("$frame\n")
+                }
+
                 // One random pause per connection, before any queued message. A pause per
                 // message could exceed EXCHANGE_TIMEOUT_MS with a full queue.
                 val delay = Jitter.delayMs(jitterLevel)
@@ -1793,7 +1892,7 @@ class Core private constructor(private val appCtx: Context) {
                     if (parts[0] == "GRP") {
                         // Do not forward group frames that are already outside the time window.
                         val gts = parts.getOrNull(3)?.toLongOrNull()
-                        if (parts.size == 6 && gts != null && MeshCrypto.timestampFresh(gts)) {
+                        if (parts.size in 6..7 && gts != null && MeshCrypto.timestampFresh(gts)) {
                             writer.write("$rawLine\n")
                         }
                     } else if (
