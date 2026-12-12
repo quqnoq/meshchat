@@ -34,12 +34,13 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 
 - Works offline over Bluetooth RFCOMM, no internet or server
 - Text only: no photos, files or other media are sent between phones
-- **Direct chat:** end-to-end encryption with a **hybrid post-quantum key exchange**: ECDH (`secp256r1`) combined with ML-KEM-768 (NIST FIPS 203, via Bouncy Castle) through HKDF-SHA256, then AES-256-GCM. A fresh ephemeral key per message and packet padding (256 / 512 / 2048 / 4096 bytes). The message key stays safe as long as either ECDH or ML-KEM remains unbroken
+- **Direct chat:** end-to-end encryption with ECDH (`secp256r1`) + ML-KEM-768 (optional ML-KEM-1024) through versioned HKDF-SHA256, then AES-256-GCM. An optional ChaCha20-Poly1305 inner layer uses an independent key. New and legacy direct-message formats remain readable; packet padding reduces exact-length leakage
 - **Signed messages:** every direct message is signed with the sender's identity key (ECDSA, SHA-256) inside the encrypted payload. The signature covers the packet ID, the recipient, the sender and the message, so messages cannot be forged, altered or redirected to another recipient
 - **Signed announcements and group messages:** a contact announcement (name, EC key and ML-KEM key) and every group message are signed with the sender's identity key and checked before they are accepted
 - **Fingerprint verification** (`VERIFY` / `UNVERIFY`): sender names are shown in green with a ✓ only after you verify the contact; unverified senders are shown in yellow
-- **Group rooms:** with a passphrase, messages are encrypted with AES-256-GCM using a key derived via PBKDF2-HMAC-SHA256 (600,000 iterations); the room name is bound to each message. Rooms without a passphrase are sent **unencrypted** and the app warns you
-- Identity private keys (EC and ML-KEM) are wrapped with an Android Keystore AES-256-GCM key; Android cloud backup is disabled
+- **Group rooms:** new passphrase-protected messages use Argon2id with a fresh random salt and AES-256-GCM; an optional ChaCha20-Poly1305 inner layer is available. Legacy PBKDF2 messages remain readable. Rooms without a passphrase are sent **unencrypted** and the app warns you
+- Identity private keys (EC and ML-KEM) are wrapped with an Android Keystore AES-256-GCM key, preferring StrongBox where available; Android cloud backup is disabled
+- Contact directory forwarding is disabled by default; local chat history remains in memory and is not stored in a database
 - Background Bluetooth mesh service (`MeshService`) with a relay store for multi-hop forwarding of direct messages across paired devices
 - Duplicate message suppression for both direct and group messages
 
@@ -61,7 +62,7 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 
 - Android 6.0+ (`minSdk 23`, built against `compileSdk 34`) with Bluetooth
 - Both phones have the app installed and are paired in Android Bluetooth settings
-- All phones in a conversation must run the **same version**: the direct message format changed with the hybrid ML-KEM key exchange, and older versions cannot read newer messages (or the other way around)
+- New protocol and cipher options require contacts that announce their capabilities; legacy direct-message formats continue to be accepted
 
 ## Download
 

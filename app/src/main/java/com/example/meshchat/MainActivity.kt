@@ -390,8 +390,8 @@ class MainActivity : Activity(), UiHook {
                 startService(i)
             }
             serviceStarted = true
-        } catch (e: Exception) {
-            core.say("[!] service: ${e.message}", YEL)
+        } catch (_: Exception) {
+            core.say("[!] Background service could not start", YEL)
             try {
                 core.startMesh()
                 serviceStarted = true
@@ -608,8 +608,8 @@ class MainActivity : Activity(), UiHook {
             }
             avatarBmp = out
             applyAvatar()
-        } catch (e: Exception) {
-            core.say("[!] photo: ${e.message}", YEL)
+        } catch (_: Exception) {
+            core.say("[!] Photo could not be loaded", YEL)
         }
     }
 
