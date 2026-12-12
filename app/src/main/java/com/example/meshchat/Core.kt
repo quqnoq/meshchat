@@ -390,9 +390,7 @@ object MeshCrypto {
         putBlock(inner, tsBytes)
         val innerBytes = inner.toByteArray()
 
-        val padSizes = listOf(256, 512, 2048, 4096)
-        val size = padSizes.firstOrNull { it >= innerBytes.size } ?: innerBytes.size
-        val pad = innerBytes.copyOf(size)
+        val pad = Padding.pad(innerBytes)
 
         val ephPubEnc = eph.public.encoded
         val ecdh = ecdhSecret(eph.private, recipDer)
@@ -449,9 +447,7 @@ object MeshCrypto {
         putBlock(inner, body)
         putBlock(inner, tsBytes)
         val innerBytes = inner.toByteArray()
-        val size = listOf(256, 512, 2048, 4096).firstOrNull { it >= innerBytes.size }
-            ?: innerBytes.size
-        val padded = innerBytes.copyOf(size)
+        val padded = Padding.pad(innerBytes)
         val ephPub = eph.public.encoded
         val ecdh = ecdhSecret(eph.private, recipDer)
         val params = if (kemVersion == 1024) MLKEMParameters.ml_kem_1024 else MLKEMParameters.ml_kem_768
@@ -658,7 +654,12 @@ object MeshCrypto {
         }
     }
 
-    fun groupSealArgon2(room: String, pass: String, text: String, double: Boolean): String {
+    fun groupSealArgon2(room: String, pass: String, text: String, double: Boolean): String =
+        b64(groupSealArgon2Raw(room, pass, text, double))
+
+    // Byte-level form (no android.util.Base64), so unit tests can run it on the JVM.
+    // The plaintext is always padded; such bodies are sent as E5: / E6:.
+    internal fun groupSealArgon2Raw(room: String, pass: String, text: String, double: Boolean): ByteArray {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val passBytes = pass.toByteArray(Charsets.UTF_8)
         val master: ByteArray
@@ -667,24 +668,38 @@ object MeshCrypto {
         } finally {
             passBytes.fill(0)
         }
+        val padded = Padding.frameText(text.toByteArray(Charsets.UTF_8))
         try {
             return if (double) {
-                b64(salt + groupSealDoubleRaw(master, salt, room, text))
+                salt + groupSealDoubleRaw(master, salt, room, padded)
             } else {
                 val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(master, "AES"), GCMParameterSpec(128, iv))
                 cipher.updateAAD(room.toByteArray(Charsets.UTF_8))
-                b64(salt + iv + cipher.doFinal(text.toByteArray(Charsets.UTF_8)))
+                salt + iv + cipher.doFinal(padded)
             }
         } finally {
             master.fill(0)
         }
     }
 
-    fun groupOpenArgon2(room: String, pass: String, blob: String, double: Boolean): String? {
+    fun groupOpenArgon2(
+        room: String,
+        pass: String,
+        blob: String,
+        double: Boolean,
+        padded: Boolean = false
+    ): String? = groupOpenArgon2Raw(room, pass, ub(blob), double, padded)
+
+    internal fun groupOpenArgon2Raw(
+        room: String,
+        pass: String,
+        raw: ByteArray,
+        double: Boolean,
+        padded: Boolean
+    ): String? {
         return try {
-            val raw = ub(blob)
             val minLength = if (double) 16 + 12 + 12 + 16 else 16 + 12 + 16
             if (raw.size < minLength) return null
             val salt = raw.copyOfRange(0, 16)
@@ -696,7 +711,7 @@ object MeshCrypto {
                 passBytes.fill(0)
             }
             try {
-                if (double) {
+                val plain = if (double) {
                     groupOpenDoubleRaw(master, salt, room, raw.copyOfRange(16, raw.size))
                 } else {
                     val iv = raw.copyOfRange(16, 28)
@@ -707,8 +722,10 @@ object MeshCrypto {
                         GCMParameterSpec(128, iv)
                     )
                     cipher.updateAAD(room.toByteArray(Charsets.UTF_8))
-                    String(cipher.doFinal(raw.copyOfRange(28, raw.size)), Charsets.UTF_8)
+                    cipher.doFinal(raw.copyOfRange(28, raw.size))
                 }
+                val body = if (padded) plain?.let { Padding.unframeText(it) } else plain
+                body?.let { String(it, Charsets.UTF_8) }
             } finally {
                 master.fill(0)
             }
@@ -730,6 +747,7 @@ object MeshCrypto {
             try {
                 if (double) {
                     groupOpenDoubleRaw(master, raw.copyOfRange(0, 16), room, raw.copyOfRange(16, raw.size))
+                        ?.let { String(it, Charsets.UTF_8) }
                 } else {
                     val iv = raw.copyOfRange(0, 12)
                     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -747,7 +765,7 @@ object MeshCrypto {
         }
     }
 
-    private fun groupSealDoubleRaw(master: ByteArray, salt: ByteArray, room: String, text: String): ByteArray {
+    private fun groupSealDoubleRaw(master: ByteArray, salt: ByteArray, room: String, plain: ByteArray): ByteArray {
         val rnd = SecureRandom()
         val aesNonce = ByteArray(12).also { rnd.nextBytes(it) }
         val chachaNonce = ByteArray(12).also { rnd.nextBytes(it) }
@@ -755,9 +773,7 @@ object MeshCrypto {
         val chachaKey = deriveGroupLayerKey(master, salt, room, "meshchat-chacha20-poly1305")
         val aad = room.toByteArray(Charsets.UTF_8)
         try {
-            val inner = ChaCha20Poly1305Suite.encrypt(
-                chachaKey, chachaNonce, aad, text.toByteArray(Charsets.UTF_8)
-            )
+            val inner = ChaCha20Poly1305Suite.encrypt(chachaKey, chachaNonce, aad, plain)
             val outer = Cipher.getInstance("AES/GCM/NoPadding")
             outer.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), GCMParameterSpec(128, aesNonce))
             outer.updateAAD(aad)
@@ -769,7 +785,7 @@ object MeshCrypto {
         }
     }
 
-    private fun groupOpenDoubleRaw(master: ByteArray, salt: ByteArray, room: String, raw: ByteArray): String? {
+    private fun groupOpenDoubleRaw(master: ByteArray, salt: ByteArray, room: String, raw: ByteArray): ByteArray? {
         return try {
             if (raw.size < 12 + 12 + 16) return null
             val aesNonce = raw.copyOfRange(0, 12)
@@ -786,11 +802,8 @@ object MeshCrypto {
                 if (inner.size < 12 + 16 || !inner.copyOfRange(0, 12).contentEquals(chachaNonce)) {
                     return null
                 }
-                String(
-                    ChaCha20Poly1305Suite.decrypt(
-                        chachaKey, chachaNonce, aad, inner.copyOfRange(12, inner.size)
-                    ),
-                    Charsets.UTF_8
+                ChaCha20Poly1305Suite.decrypt(
+                    chachaKey, chachaNonce, aad, inner.copyOfRange(12, inner.size)
                 )
             } finally {
                 aesKey.fill(0)
@@ -1371,7 +1384,7 @@ class Core private constructor(private val appCtx: Context) {
                     val pass = groupPass
                     val body = if (pass.isNotEmpty()) {
                         val isDouble = groupDoubleEncryption
-                        (if (isDouble) "E4:" else "E2:") +
+                        (if (isDouble) "E6:" else "E5:") +
                             MeshCrypto.groupSealArgon2(room, pass, text, isDouble)
                     } else {
                         "P:" + b64(payload)
@@ -1482,7 +1495,12 @@ class Core private constructor(private val appCtx: Context) {
         if (!MeshCrypto.verifyGroup(senderDer, room, body, ts, gsig)) return
 
         val msgText: String
-        if (body.startsWith("E4:")) {
+        if (body.startsWith("E6:") || body.startsWith("E5:")) {
+            if (pass.isEmpty()) return
+            msgText = MeshCrypto.groupOpenArgon2(
+                myRoom, pass, body.substring(3), double = body.startsWith("E6:"), padded = true
+            ) ?: return
+        } else if (body.startsWith("E4:")) {
             if (pass.isEmpty()) return
             msgText = MeshCrypto.groupOpenArgon2(myRoom, pass, body.substring(3), double = true) ?: return
         } else if (body.startsWith("E2:")) {

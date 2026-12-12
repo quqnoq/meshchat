@@ -68,10 +68,11 @@ mark the contact as verified (shown with a check mark).
 ## Group chat
 
 New group messages derive a key with Argon2id and a fresh random salt carried
-with the ciphertext. `E2:` messages use AES-256-GCM; `E4:` messages use
-ChaCha20-Poly1305 inside AES-256-GCM with separate HKDF-derived keys. Legacy
-`E:` and `E3:` frames remain readable using the prior PBKDF2 KDF; new messages
-no longer use PBKDF2.
+with the ciphertext. `E5:` messages use AES-256-GCM; `E6:` messages use
+ChaCha20-Poly1305 inside AES-256-GCM with separate HKDF-derived keys. In both,
+the text is padded to 256, 512, 2048 or 4096 bytes before encryption. The
+unpadded `E2:`/`E4:` frames and the PBKDF2 `E:`/`E3:` frames remain readable.
+Older app versions cannot read `E5:`/`E6:` messages.
 
 If no passphrase is set, group messages are sent **unencrypted**. The app
 shows a warning.
