@@ -45,6 +45,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import java.security.MessageDigest
 
 @SuppressLint("MissingPermission")
 class MainActivity : Activity(), UiHook {
@@ -957,7 +958,8 @@ class MainActivity : Activity(), UiHook {
             "${I18n.menuTheme(l)}: ${theme().name}",
             "${I18n.menuLanguage(l)}: ${core.lang.label}",
             plain(I18n.lockBtn(l, core.appLock)),
-            I18n.menuProfile(l)
+            I18n.menuProfile(l),
+            "PIN"
         )
 
         dismissDialog()
@@ -975,8 +977,57 @@ class MainActivity : Activity(), UiHook {
                     4 -> langDialog()
                     5 -> toggleLock()
                     6 -> profileDialog()
+                    7 -> pinDialog()
                 }
             }
+            .show()
+    }
+
+    // Must match pinOf() in Core.kt.
+    private fun myPin(): String {
+        val abc = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        val h = MessageDigest.getInstance("SHA-256").digest(core.ident.pubDer)
+        var bits = 0L
+        for (i in 0 until 8) bits = (bits shl 8) or (h[i].toLong() and 0xFF)
+        return (0 until 12)
+            .map { abc[((bits ushr (59 - 5 * it)) and 31).toInt()] }
+            .joinToString("")
+            .chunked(4)
+            .joinToString("-")
+    }
+
+    fun pinDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val pin = myPin()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(6))
+        }
+        box.addView(TextView(this).apply {
+            text = "PIN saya: $pin"
+            textSize = 18f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        })
+        val friendInp = EditText(this).apply {
+            hint = "PIN teman (XXXX-XXXX-XXXX)"
+            filters = arrayOf(InputFilter.LengthFilter(20))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        }
+        box.addView(friendInp)
+
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("PIN")
+            .setView(box)
+            .setPositiveButton("TAMBAH") { _, _ ->
+                core.send("/add ${friendInp.text}", null) {}
+            }
+            .setNeutralButton("SALIN PIN") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("pin", pin))
+            }
+            .setNegativeButton("TUTUP", null)
             .show()
     }
 
