@@ -1198,7 +1198,7 @@ class Core private constructor(private val appCtx: Context) {
 
     fun usesChaChaForContact(key: String): Boolean = synchronized(chachaContacts) { key in chachaContacts }
 
-    fun setGroupDoubleEncryption(enabled: Boolean) {
+    fun updateGroupDoubleEncryption(enabled: Boolean) {
         groupDoubleEncryption = enabled
         prefs.edit().putBoolean("group_double_encryption", enabled).apply()
     }
