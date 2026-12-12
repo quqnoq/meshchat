@@ -952,72 +952,72 @@ class Core private constructor(private val appCtx: Context) {
                 false
             }
         }
-
-        fun learnContactV2(
-            key: String,
-            rawName: String,
-            kemKey: String,
-            kem1024Key: String,
-            sigB64: String
-        ) {
-            val cleanKey = key.trim()
-            if (cleanKey.isEmpty() || cleanKey == b64(ident.pubDer)) return
-            if (rawName.isEmpty() || rawName != cleanName(rawName)) return
-            val ecDer = ub(cleanKey)
-            val kem768Bytes = ub(kemKey)
-            val kem1024Bytes = ub(kem1024Key)
-            val sig = ub(sigB64)
-            if (ecDer.isEmpty() || ecDer.size > 200 ||
-                kem768Bytes.size != MeshCrypto.KEM_PUB_LEN ||
-                kem1024Bytes.size != MeshCrypto.KEM_1024_PUB_LEN ||
-                sig.isEmpty() || sig.size > 100
-            ) return
-            if (!MeshCrypto.verifyPubV2(rawName, ecDer, kem768Bytes, kem1024Bytes, sig)) return
-
-            val changed = synchronized(contacts) {
-                if (!contacts.containsKey(cleanKey) && contacts.size >= MAX_CONTACTS) return@synchronized false
-                val changed = kem1024Keys[cleanKey] != kem1024Key ||
-                    pubV2Sigs[cleanKey] != sigB64 || contacts[cleanKey] != rawName
-                contacts[cleanKey] = rawName
-                kemKeys[cleanKey] = kemKey
-                kem1024Keys[cleanKey] = kem1024Key
-                pubV2Sigs[cleanKey] = sigB64
-                versionedContacts.add(cleanKey)
-                if (changed) {
-                    prefs.edit()
-                        .putStringSet("saved_contacts", contacts.map { "${it.key}::${it.value}" }.toSet())
-                        .putStringSet("saved_kem", kemKeys.map { "${it.key}::${it.value}" }.toSet())
-                        .putStringSet("saved_kem1024", kem1024Keys.map { "${it.key}::${it.value}" }.toSet())
-                        .putStringSet("saved_sig_v2", pubV2Sigs.map { "${it.key}::${it.value}" }.toSet())
-                        .apply()
-                }
-                changed
-            }
-            if (changed) {
-                ui?.onContacts()
-                say("[+] Contact supports protocol v2: $rawName", GREEN)
-            }
-        }
-
-        fun setKem1024ForContact(key: String, enabled: Boolean): Boolean {
-            synchronized(contacts) {
-                if (enabled && (key !in versionedContacts || kem1024Keys[key].isNullOrEmpty())) {
-                    return false
-                }
-            }
-            synchronized(kem1024Contacts) {
-                if (enabled) kem1024Contacts.add(key) else kem1024Contacts.remove(key)
-                prefs.edit().putStringSet("kem1024_contacts", HashSet(kem1024Contacts)).apply()
-            }
-            return true
-        }
-
-        fun usesKem1024(key: String): Boolean = synchronized(kem1024Contacts) { key in kem1024Contacts }
         if (changed) {
             ui?.onContacts()
             say("[+] Contact: $name", GREEN)
         }
     }
+
+    fun learnContactV2(
+        key: String,
+        rawName: String,
+        kemKey: String,
+        kem1024Key: String,
+        sigB64: String
+    ) {
+        val cleanKey = key.trim()
+        if (cleanKey.isEmpty() || cleanKey == b64(ident.pubDer)) return
+        if (rawName.isEmpty() || rawName != cleanName(rawName)) return
+        val ecDer = ub(cleanKey)
+        val kem768Bytes = ub(kemKey)
+        val kem1024Bytes = ub(kem1024Key)
+        val sig = ub(sigB64)
+        if (ecDer.isEmpty() || ecDer.size > 200 ||
+            kem768Bytes.size != MeshCrypto.KEM_PUB_LEN ||
+            kem1024Bytes.size != MeshCrypto.KEM_1024_PUB_LEN ||
+            sig.isEmpty() || sig.size > 100
+        ) return
+        if (!MeshCrypto.verifyPubV2(rawName, ecDer, kem768Bytes, kem1024Bytes, sig)) return
+
+        val changed = synchronized(contacts) {
+            if (!contacts.containsKey(cleanKey) && contacts.size >= MAX_CONTACTS) return@synchronized false
+            val changed = kem1024Keys[cleanKey] != kem1024Key ||
+                pubV2Sigs[cleanKey] != sigB64 || contacts[cleanKey] != rawName
+            contacts[cleanKey] = rawName
+            kemKeys[cleanKey] = kemKey
+            kem1024Keys[cleanKey] = kem1024Key
+            pubV2Sigs[cleanKey] = sigB64
+            versionedContacts.add(cleanKey)
+            if (changed) {
+                prefs.edit()
+                    .putStringSet("saved_contacts", contacts.map { "${it.key}::${it.value}" }.toSet())
+                    .putStringSet("saved_kem", kemKeys.map { "${it.key}::${it.value}" }.toSet())
+                    .putStringSet("saved_kem1024", kem1024Keys.map { "${it.key}::${it.value}" }.toSet())
+                    .putStringSet("saved_sig_v2", pubV2Sigs.map { "${it.key}::${it.value}" }.toSet())
+                    .apply()
+            }
+            changed
+        }
+        if (changed) {
+            ui?.onContacts()
+            say("[+] Contact supports protocol v2: $rawName", GREEN)
+        }
+    }
+
+    fun setKem1024ForContact(key: String, enabled: Boolean): Boolean {
+        synchronized(contacts) {
+            if (enabled && (key !in versionedContacts || kem1024Keys[key].isNullOrEmpty())) {
+                return false
+            }
+        }
+        synchronized(kem1024Contacts) {
+            if (enabled) kem1024Contacts.add(key) else kem1024Contacts.remove(key)
+            prefs.edit().putStringSet("kem1024_contacts", HashSet(kem1024Contacts)).apply()
+        }
+        return true
+    }
+
+    fun usesKem1024(key: String): Boolean = synchronized(kem1024Contacts) { key in kem1024Contacts }
 
     fun send(text: String, targetKey: String?, onDone: () -> Unit) {
         Thread {
