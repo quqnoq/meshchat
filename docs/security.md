@@ -11,7 +11,7 @@
 | Classical key agreement | ECDH, P-256 |
 | Post-quantum key agreement | ML-KEM-768 or ML-KEM-1024 (FIPS 203), BouncyCastle |
 | Key derivation (direct messages) | Versioned HKDF-SHA256 over ECDH || ML-KEM |
-| Message encryption | AES-256-GCM, random 96-bit IV |
+| Message encryption | AES-256-GCM; optional ChaCha20-Poly1305 inner layer |
 | Group key from passphrase | PBKDF2-HMAC-SHA256, 100,000 iterations |
 | Private key storage | Sealed with an AES-256-GCM key in Android Keystore |
 
@@ -43,7 +43,11 @@ To send a version 2 message:
 
 The version 1 six-field packet format and its original key derivation remain
 supported for contacts which have not announced version 2. Version 2 uses an
-explicit `D|2|kem-id|...` prefix.
+explicit `D|2|kem-id|...` prefix. Version 3 (`D|3|kem-id|...`) encrypts with
+ChaCha20-Poly1305 first and AES-256-GCM second. The two independent keys use
+different HKDF labels, and protocol version, KEM variant, and the public-key
+transcript are included in each derivation. Direct-message hybrid keys are
+fresh for every message.
 
 Wire format: `id|ttl|ephPub|kemCt|iv|ct` (base64 fields). Nothing in a packet
 names the sender or the recipient. The sender is inside the ciphertext, and
@@ -63,8 +67,9 @@ mark the contact as verified (shown with a check mark).
 ## Group chat
 
 A room key is derived from room name and passphrase with PBKDF2. Messages
-are encrypted with AES-256-GCM, with the room name as authenticated data,
-and signed with the sender's EC key.
+normally use AES-256-GCM with the room name as authenticated data. The
+optional `E3:` format uses ChaCha20-Poly1305 inside AES-256-GCM with separate
+HKDF-derived keys and a per-message salt; older `E:` messages remain readable.
 
 If no passphrase is set, group messages are sent **unencrypted**. The app
 shows a warning.

@@ -963,6 +963,15 @@ class MainActivity : Activity(), UiHook {
             val key = selectedKey()
             val enabled = key != null && core.usesKem1024(key)
             menuItems.add(if (enabled) "ML-KEM-1024: ON" else "ML-KEM-1024: OFF")
+            val doubleEnabled = key != null && core.usesChaChaForContact(key)
+            menuItems.add(
+                if (doubleEnabled) "ChaCha20-Poly1305 layer: ON" else "ChaCha20-Poly1305 layer: OFF"
+            )
+        } else {
+            menuItems.add(
+                if (core.groupDoubleEncryption) "ChaCha20-Poly1305 layer: ON"
+                else "ChaCha20-Poly1305 layer: OFF"
+            )
         }
 
         dismissDialog()
@@ -981,19 +990,46 @@ class MainActivity : Activity(), UiHook {
                     5 -> toggleLock()
                     6 -> profileDialog()
                     7 -> {
+                        if (core.groupMode) {
+                            core.setGroupDoubleEncryption(!core.groupDoubleEncryption)
+                            core.say(
+                                if (core.groupDoubleEncryption) {
+                                    "[ok] Group ChaCha20-Poly1305 layer enabled"
+                                } else {
+                                    "[ok] Group ChaCha20-Poly1305 layer disabled"
+                                },
+                                GREEN
+                            )
+                        } else {
+                            val key = selectedKey()
+                            if (key == null) {
+                                core.say(I18n.needInput(core.lang), YEL)
+                            } else {
+                                val enabled = !core.usesKem1024(key)
+                                if (!core.setKem1024ForContact(key, enabled)) {
+                                    core.say("[!] This contact has not announced ML-KEM-1024 support", YEL)
+                                } else {
+                                    core.say(
+                                        if (enabled) "[ok] ML-KEM-1024 selected"
+                                        else "[ok] ML-KEM-768 selected",
+                                        GREEN
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    8 -> {
                         val key = selectedKey()
                         if (key == null) {
                             core.say(I18n.needInput(core.lang), YEL)
                         } else {
-                            val enabled = !core.usesKem1024(key)
-                            if (!core.setKem1024ForContact(key, enabled)) {
-                                core.say(
-                                    "[!] This contact has not announced ML-KEM-1024 support",
-                                    YEL
-                                )
+                            val enabled = !core.usesChaChaForContact(key)
+                            if (!core.setChaChaForContact(key, enabled)) {
+                                core.say("[!] Double encryption requires this contact to support protocol v2", YEL)
                             } else {
                                 core.say(
-                                    if (enabled) "[ok] ML-KEM-1024 selected" else "[ok] ML-KEM-768 selected",
+                                    if (enabled) "[ok] ChaCha20-Poly1305 layer enabled"
+                                    else "[ok] ChaCha20-Poly1305 layer disabled",
                                     GREEN
                                 )
                             }
