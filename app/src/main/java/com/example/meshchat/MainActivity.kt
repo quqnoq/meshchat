@@ -979,10 +979,15 @@ class MainActivity : Activity(), UiHook {
             else "Share contact directory: OFF"
         )
 
+        val jitterIndex = menuItems.size
+        menuItems.add("${I18n.menuJitter(l)}: ${jitterName(core.jitterLevel)}")
+
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
             .setItems(menuItems.toTypedArray()) { _, which ->
-                if (which == contactShareIndex) {
+                if (which == jitterIndex) {
+                    jitterDialog()
+                } else if (which == contactShareIndex) {
                     core.updateContactSharing(!core.shareContactDirectory)
                     core.say(
                         if (core.shareContactDirectory) "[ok] Contact directory sharing enabled"
@@ -1090,6 +1095,21 @@ class MainActivity : Activity(), UiHook {
                 core.setAccent(-1)
                 applyTheme()
             }
+            .show()
+    }
+
+    private fun jitterName(level: Int): String {
+        val range = Jitter.LEVELS[level]
+        return if (level == 0) I18n.off(core.lang) else "${range.first}-${range.last} ms"
+    }
+
+    fun jitterDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val names = Array(Jitter.LEVELS.size) { jitterName(it) }
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle(I18n.menuJitter(core.lang))
+            .setItems(names) { _, i -> core.updateJitterLevel(i) }
             .show()
     }
 
