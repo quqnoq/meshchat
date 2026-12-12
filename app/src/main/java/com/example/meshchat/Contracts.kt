@@ -171,6 +171,20 @@ object I18n {
         else -> "Photo & color"
     }
 
+    fun menuJitter(l: Lang): String = when (l) {
+        Lang.ID -> "Jeda acak penerusan"
+        Lang.RU -> "Случайная задержка пересылки"
+        Lang.DE -> "Zufällige Weiterleitungsverzögerung"
+        else -> "Random forwarding delay"
+    }
+
+    fun off(l: Lang): String = when (l) {
+        Lang.ID -> "Mati"
+        Lang.RU -> "Выкл"
+        Lang.DE -> "Aus"
+        else -> "Off"
+    }
+
     fun sendBtn(l: Lang): String = when (l) {
         Lang.ID -> "Kirim"
         Lang.RU -> "Отправить"

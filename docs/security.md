@@ -118,6 +118,11 @@ shows a warning.
   decryption attempt.
 - **Connection handling.** Peers are served one at a time, there is no read
   timeout, and a line is size-checked only after it has been read.
+- **Traffic patterns.** A random delay (200 to 600 ms by default, adjustable
+  or off in the menu) is added once per connection before queued messages are
+  sent. It does not hide that two phones exchange data, how often, or how many
+  bytes, and it should not be relied on against someone who records radio
+  traffic.
 - **Bluetooth transport.** The app uses insecure RFCOMM sockets, so
   Bluetooth pairing gives no protection here. Any device in range can open
   a connection. All security comes from the app layer.

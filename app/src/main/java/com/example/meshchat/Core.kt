@@ -887,6 +887,9 @@ class Core private constructor(private val appCtx: Context) {
     var shareContactDirectory: Boolean = false
 
     @Volatile
+    var jitterLevel: Int = Jitter.DEFAULT_LEVEL
+
+    @Volatile
     var themeIdx: Int = 0
 
     // Accent color index (ACCENTS). -1 = theme default.
@@ -915,6 +918,8 @@ class Core private constructor(private val appCtx: Context) {
         groupName = cleanName(prefs.getString("group_name", "mesh-room") ?: "mesh-room").ifEmpty { "mesh-room" }
         groupDoubleEncryption = prefs.getBoolean("group_double_encryption", false)
         shareContactDirectory = prefs.getBoolean("share_contact_directory", false)
+        jitterLevel = prefs.getInt("jitter_level", Jitter.DEFAULT_LEVEL)
+            .coerceIn(0, Jitter.LEVELS.size - 1)
         synchronized(kem1024Contacts) {
             prefs.getStringSet("kem1024_contacts", emptySet())?.let { kem1024Contacts.addAll(it) }
         }
@@ -1370,6 +1375,12 @@ class Core private constructor(private val appCtx: Context) {
         prefs.edit().putBoolean("share_contact_directory", enabled).apply()
     }
 
+    fun updateJitterLevel(level: Int) {
+        val safe = level.coerceIn(0, Jitter.LEVELS.size - 1)
+        jitterLevel = safe
+        prefs.edit().putInt("jitter_level", safe).apply()
+    }
+
     fun send(text: String, targetKey: String?, onDone: () -> Unit) {
         Thread {
             try {
@@ -1762,6 +1773,14 @@ class Core private constructor(private val appCtx: Context) {
                     if (c[4].isNotEmpty() && c[5].isNotEmpty()) {
                         writer.write("PUB2|${c[1]}|${c[0]}|${c[2]}|${c[4]}|${c[5]}\n")
                     }
+                }
+
+                // One random pause per connection, before any queued message. A pause per
+                // message could exceed EXCHANGE_TIMEOUT_MS with a full queue.
+                val delay = Jitter.delayMs(jitterLevel)
+                if (delay > 0 && synchronized(relayStore) { relayStore.isNotEmpty() }) {
+                    writer.flush()
+                    Thread.sleep(delay)
                 }
 
                 val relaySnap = synchronized(relayStore) { relayStore.values.toList() }
