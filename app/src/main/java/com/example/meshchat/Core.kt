@@ -766,6 +766,9 @@ class Core private constructor(private val appCtx: Context) {
     var groupDoubleEncryption: Boolean = false
 
     @Volatile
+    var shareContactDirectory: Boolean = false
+
+    @Volatile
     var themeIdx: Int = 0
 
     // Accent color index (ACCENTS). -1 = theme default.
@@ -793,6 +796,7 @@ class Core private constructor(private val appCtx: Context) {
         groupMode = prefs.getBoolean("group_mode", false)
         groupName = cleanName(prefs.getString("group_name", "mesh-room") ?: "mesh-room").ifEmpty { "mesh-room" }
         groupDoubleEncryption = prefs.getBoolean("group_double_encryption", false)
+        shareContactDirectory = prefs.getBoolean("share_contact_directory", false)
         synchronized(kem1024Contacts) {
             prefs.getStringSet("kem1024_contacts", emptySet())?.let { kem1024Contacts.addAll(it) }
         }
@@ -1203,6 +1207,11 @@ class Core private constructor(private val appCtx: Context) {
         prefs.edit().putBoolean("group_double_encryption", enabled).apply()
     }
 
+    fun updateContactSharing(enabled: Boolean) {
+        shareContactDirectory = enabled
+        prefs.edit().putBoolean("share_contact_directory", enabled).apply()
+    }
+
     fun send(text: String, targetKey: String?, onDone: () -> Unit) {
         Thread {
             try {
@@ -1558,14 +1567,7 @@ class Core private constructor(private val appCtx: Context) {
             val reader = sock.inputStream.bufferedReader(Charsets.UTF_8)
 
             fun pushFrames() {
-                val myName = cleanName(
-                    try {
-                        @Suppress("DEPRECATION")
-                        bt?.name ?: "Node"
-                    } catch (_: Exception) {
-                        "Node"
-                    }
-                ).ifEmpty { "Node" }
+                val myName = "MeshChat"
                 val mySig = MeshCrypto.signPub(ident.priv, myName, ident.pubDer, ident.kemPub)
                 writer.write("PUB|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}|${b64(mySig)}\n")
                 val myV2Sig = MeshCrypto.signPubV2(
@@ -1577,17 +1579,19 @@ class Core private constructor(private val appCtx: Context) {
                 )
 
                 // Forward the contacts we know, with their original signatures.
-                val contactSnap = synchronized(contacts) {
-                    contacts.entries.mapNotNull { e ->
-                        val kem = kemKeys[e.key]
-                        val sg = pubSigs[e.key]
-                        val kem1024 = kem1024Keys[e.key]
-                        val sigV2 = pubV2Sigs[e.key]
-                        if (kem != null && sg != null) {
-                            listOf(e.key, e.value, kem, sg, kem1024.orEmpty(), sigV2.orEmpty())
-                        } else null
+                val contactSnap = if (shareContactDirectory) {
+                    synchronized(contacts) {
+                        contacts.entries.mapNotNull { e ->
+                            val kem = kemKeys[e.key]
+                            val sg = pubSigs[e.key]
+                            val kem1024 = kem1024Keys[e.key]
+                            val sigV2 = pubV2Sigs[e.key]
+                            if (kem != null && sg != null) {
+                                listOf(e.key, e.value, kem, sg, kem1024.orEmpty(), sigV2.orEmpty())
+                            } else null
+                        }
                     }
-                }
+                } else emptyList()
                 for (c in contactSnap) {
                     writer.write("PUB|${c[1]}|${c[0]}|${c[2]}|${c[3]}\n")
                     if (c[4].isNotEmpty() && c[5].isNotEmpty()) {

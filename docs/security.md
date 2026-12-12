@@ -114,9 +114,12 @@ shows a warning.
 - **Bluetooth transport.** The app uses insecure RFCOMM sockets, so
   Bluetooth pairing gives no protection here. Any device in range can open
   a connection. All security comes from the app layer.
-- **Metadata.** The device's Bluetooth name, public keys and the contact
-  list are sent in the clear to every connected peer (contacts are passed
-  on). Group frames reveal the room name and the sender's public key.
+- **Metadata.** The app-level announcement uses the generic name `MeshChat`
+  rather than the Android Bluetooth name. Contact-directory forwarding is
+  disabled by default and can be enabled in the menu; public keys still have
+  to be announced to establish direct chats. Bluetooth itself may expose
+  transport metadata, and group frames still reveal the room name and sender
+  key.
 - **Group passphrases.** The PBKDF2 salt comes from the room name, so weak
   passphrases can be guessed offline from captured traffic. Everyone with
   the passphrase can read everything, and members cannot be removed.
