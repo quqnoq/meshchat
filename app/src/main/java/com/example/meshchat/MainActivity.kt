@@ -973,11 +973,23 @@ class MainActivity : Activity(), UiHook {
                 else "ChaCha20-Poly1305 layer: OFF"
             )
         }
+        val contactShareIndex = menuItems.size
+        menuItems.add(
+            if (core.shareContactDirectory) "Share contact directory: ON"
+            else "Share contact directory: OFF"
+        )
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
             .setItems(menuItems.toTypedArray()) { _, which ->
-                when (which) {
+                if (which == contactShareIndex) {
+                    core.updateContactSharing(!core.shareContactDirectory)
+                    core.say(
+                        if (core.shareContactDirectory) "[ok] Contact directory sharing enabled"
+                        else "[ok] Contact directory sharing disabled",
+                        GREEN
+                    )
+                } else when (which) {
                     0 -> {
                         core.updateGroupMode(!core.groupMode)
                         applyTexts()
