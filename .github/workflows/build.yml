@@ -26,6 +26,9 @@ jobs:
             convert assets/icon-512.png -resize "${d##*:}x${d##*:}" "$dir/ic_launcher.png"
           done
 
+      - name: Run Android unit tests
+        run: gradle testDebugUnitTest
+
       # The secret is only visible to this one step, not the whole job.
       - name: Check signing secrets
         id: sign
