@@ -391,8 +391,8 @@ class MainActivity : Activity(), UiHook {
                 startService(i)
             }
             serviceStarted = true
-        } catch (e: Exception) {
-            core.say("[!] service: ${e.message}", YEL)
+        } catch (_: Exception) {
+            core.say("[!] Background service could not start", YEL)
             try {
                 core.startMesh()
                 serviceStarted = true
@@ -609,8 +609,8 @@ class MainActivity : Activity(), UiHook {
             }
             avatarBmp = out
             applyAvatar()
-        } catch (e: Exception) {
-            core.say("[!] photo: ${e.message}", YEL)
+        } catch (_: Exception) {
+            core.say("[!] Photo could not be loaded", YEL)
         }
     }
 
@@ -947,7 +947,7 @@ class MainActivity : Activity(), UiHook {
     fun showMenu() {
         if (locked || isFinishing || isDestroyed) return
         val l = core.lang
-        val items = arrayOf(
+        val menuItems = mutableListOf(
             if (core.groupMode) {
                 "${I18n.modeGroup(l)} -> ${I18n.modeContact(l)}"
             } else {
@@ -958,14 +958,59 @@ class MainActivity : Activity(), UiHook {
             "${I18n.menuTheme(l)}: ${theme().name}",
             "${I18n.menuLanguage(l)}: ${core.lang.label}",
             plain(I18n.lockBtn(l, core.appLock)),
-            I18n.menuProfile(l),
-            "PIN"
+            I18n.menuProfile(l)
         )
+        if (!core.groupMode) {
+            val key = selectedKey()
+            val enabled = key != null && core.usesKem1024(key)
+            menuItems.add(if (enabled) "ML-KEM-1024: ON" else "ML-KEM-1024: OFF")
+            val doubleEnabled = key != null && core.usesChaChaForContact(key)
+            menuItems.add(
+                if (doubleEnabled) "ChaCha20-Poly1305 layer: ON" else "ChaCha20-Poly1305 layer: OFF"
+            )
+        } else {
+            menuItems.add(
+                if (core.groupDoubleEncryption) "ChaCha20-Poly1305 layer: ON"
+                else "ChaCha20-Poly1305 layer: OFF"
+            )
+        }
+        val contactShareIndex = menuItems.size
+        menuItems.add(
+            if (core.shareContactDirectory) "Share contact directory: ON"
+            else "Share contact directory: OFF"
+        )
+
+        val jitterIndex = menuItems.size
+        menuItems.add("${I18n.menuJitter(l)}: ${jitterName(core.jitterLevel)}")
+
+        val gostIndex = menuItems.size
+        menuItems.add("Kuznyechik (GOST) layer: ${if (core.gostLayer) "ON" else "OFF"}")
+
+        val pinIndex = menuItems.size
+        menuItems.add("PIN")
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setItems(items) { _, which ->
-                when (which) {
+            .setItems(menuItems.toTypedArray()) { _, which ->
+                if (which == pinIndex) {
+                    pinDialog()
+                } else if (which == gostIndex) {
+                    core.updateGostLayer(!core.gostLayer)
+                    core.say(
+                        if (core.gostLayer) "[ok] Kuznyechik layer enabled"
+                        else "[ok] Kuznyechik layer disabled",
+                        GREEN
+                    )
+                } else if (which == jitterIndex) {
+                    jitterDialog()
+                } else if (which == contactShareIndex) {
+                    core.updateContactSharing(!core.shareContactDirectory)
+                    core.say(
+                        if (core.shareContactDirectory) "[ok] Contact directory sharing enabled"
+                        else "[ok] Contact directory sharing disabled",
+                        GREEN
+                    )
+                } else when (which) {
                     0 -> {
                         core.updateGroupMode(!core.groupMode)
                         applyTexts()
@@ -977,7 +1022,52 @@ class MainActivity : Activity(), UiHook {
                     4 -> langDialog()
                     5 -> toggleLock()
                     6 -> profileDialog()
-                    7 -> pinDialog()
+                    7 -> {
+                        if (core.groupMode) {
+                            core.updateGroupDoubleEncryption(!core.groupDoubleEncryption)
+                            core.say(
+                                if (core.groupDoubleEncryption) {
+                                    "[ok] Group ChaCha20-Poly1305 layer enabled"
+                                } else {
+                                    "[ok] Group ChaCha20-Poly1305 layer disabled"
+                                },
+                                GREEN
+                            )
+                        } else {
+                            val key = selectedKey()
+                            if (key == null) {
+                                core.say(I18n.needInput(core.lang), YEL)
+                            } else {
+                                val enabled = !core.usesKem1024(key)
+                                if (!core.setKem1024ForContact(key, enabled)) {
+                                    core.say("[!] This contact has not announced ML-KEM-1024 support", YEL)
+                                } else {
+                                    core.say(
+                                        if (enabled) "[ok] ML-KEM-1024 selected"
+                                        else "[ok] ML-KEM-768 selected",
+                                        GREEN
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    8 -> {
+                        val key = selectedKey()
+                        if (key == null) {
+                            core.say(I18n.needInput(core.lang), YEL)
+                        } else {
+                            val enabled = !core.usesChaChaForContact(key)
+                            if (!core.setChaChaForContact(key, enabled)) {
+                                core.say("[!] Double encryption requires this contact to support protocol v2", YEL)
+                            } else {
+                                core.say(
+                                    if (enabled) "[ok] ChaCha20-Poly1305 layer enabled"
+                                    else "[ok] ChaCha20-Poly1305 layer disabled",
+                                    GREEN
+                                )
+                            }
+                        }
+                    }
                 }
             }
             .show()
@@ -1069,6 +1159,21 @@ class MainActivity : Activity(), UiHook {
                 core.setAccent(-1)
                 applyTheme()
             }
+            .show()
+    }
+
+    private fun jitterName(level: Int): String {
+        val range = Jitter.LEVELS[level]
+        return if (level == 0) I18n.off(core.lang) else "${range.first}-${range.last} ms"
+    }
+
+    fun jitterDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val names = Array(Jitter.LEVELS.size) { jitterName(it) }
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle(I18n.menuJitter(core.lang))
+            .setItems(names) { _, i -> core.updateJitterLevel(i) }
             .show()
     }
 

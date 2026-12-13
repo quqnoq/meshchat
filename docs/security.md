@@ -9,30 +9,46 @@
 |---|---|
 | Identity and signatures | ECDSA, P-256, SHA-256 |
 | Classical key agreement | ECDH, P-256 |
-| Post-quantum key agreement | ML-KEM-768 (FIPS 203), BouncyCastle |
-| Key derivation (direct messages) | HMAC-SHA256 extract-and-expand over both secrets |
-| Message encryption | AES-256-GCM, random 96-bit IV |
-| Group key from passphrase | PBKDF2-HMAC-SHA256, 100,000 iterations |
-| Private key storage | Sealed with an AES-256-GCM key in Android Keystore |
+| Post-quantum key agreement | ML-KEM-768 or ML-KEM-1024 (FIPS 203), BouncyCastle |
+| Key derivation (direct messages) | Versioned HKDF-SHA256 over ECDH || ML-KEM |
+| Message encryption | AES-256-GCM; ChaCha20-Poly1305 inner layer (on by default) |
+| New group key from passphrase | Argon2id, 32 MiB, 3 iterations, random 16-byte salt |
+| Legacy group messages | PBKDF2-HMAC-SHA256, 600,000 iterations (read-only compatibility) |
+| Private key storage | AES-256-GCM wrapping key in Android Keystore; StrongBox preferred |
 
 ## Direct messages
 
-Every device has a long-term EC identity key and a long-term ML-KEM key.
-To send a message:
+Every device has a long-term EC identity key and ML-KEM-768 and ML-KEM-1024
+keys. The signed `PUB2` capability frame announces both KEM public keys;
+legacy `PUB` announcements and packets continue to be accepted. Version 2
+packets are sent only to contacts which have announced `PUB2`.
+
+To send a version 2 message:
 
 1. A fresh ephemeral EC key pair is made for this message and used for ECDH
    with the recipient's EC public key.
-2. ML-KEM encapsulates a second secret to the recipient's ML-KEM public key.
-3. The AES key is derived from **both** secrets, bound to the ephemeral
-   public key and the KEM ciphertext. An attacker has to break both ECDH
-   and ML-KEM to read the message.
+2. ML-KEM-768 or ML-KEM-1024 encapsulates a second secret to the recipient's
+   matching public key. ML-KEM-768 remains the default; the sender can select
+   ML-KEM-1024 for a contact that announced support.
+3. HKDF-SHA256 extracts from the ordered input `ECDH || ML-KEM`, then expands
+   with the protocol label, version, KEM identifier, both EC public keys,
+   ciphertext transcript, and an AES-specific key label.
 4. The inner payload holds the sender's public key, an ECDSA signature and
    the text. The signature covers the packet ID, recipient key, sender key
    and text, so a message cannot be redirected to another recipient or
    forged by a relay.
 5. The payload is zero-padded to 256, 512, 2048 or 4096 bytes to hide the
    exact length.
-6. The result is encrypted with AES-256-GCM.
+6. The result is encrypted with AES-256-GCM using a fresh per-message
+   ephemeral hybrid key and random 96-bit nonce.
+
+The version 1 six-field packet format and its original key derivation remain
+supported for contacts which have not announced version 2. Version 2 uses an
+explicit `D|2|kem-id|...` prefix. Version 3 (`D|3|kem-id|...`) encrypts with
+ChaCha20-Poly1305 first and AES-256-GCM second. The two independent keys use
+different HKDF labels, and protocol version, KEM variant, and the public-key
+transcript are included in each derivation. Direct-message hybrid keys are
+fresh for every message.
 
 Wire format: `id|ttl|ephPub|kemCt|iv|ct` (base64 fields). Nothing in a packet
 names the sender or the recipient. The sender is inside the ciphertext, and
@@ -51,9 +67,12 @@ mark the contact as verified (shown with a check mark).
 
 ## Group chat
 
-A room key is derived from room name and passphrase with PBKDF2. Messages
-are encrypted with AES-256-GCM, with the room name as authenticated data,
-and signed with the sender's EC key.
+New group messages derive a key with Argon2id and a fresh random salt carried
+with the ciphertext. `E5:` messages use AES-256-GCM; `E6:` messages use
+ChaCha20-Poly1305 inside AES-256-GCM with separate HKDF-derived keys. In both,
+the text is padded to 256, 512, 2048 or 4096 bytes before encryption. The
+unpadded `E2:`/`E4:` frames and the PBKDF2 `E:`/`E3:` frames remain readable.
+Older app versions cannot read `E5:`/`E6:` messages.
 
 If no passphrase is set, group messages are sent **unencrypted**. The app
 shows a warning.
@@ -61,9 +80,13 @@ shows a warning.
 ## Storage
 
 - Private keys are encrypted with a Keystore-held AES key before they are
-  saved. The Keystore key is not tied to user authentication.
+  saved. New wrapper keys request StrongBox where available and fall back to
+  Android Keystore when the device has no StrongBox. Existing wrapped identity
+  keys are re-encrypted under the new key before the legacy alias is removed.
 - Chat history and the relay queue are kept in memory only (history keeps
   the last 400 items) and are lost when the app is closed.
+- The app has no message database, so there is no persisted chat database to
+  encrypt.
 - The manifest sets `allowBackup=false`.
 
 ## What it protects
@@ -80,9 +103,15 @@ shows a warning.
 - **No forward secrecy.** Messages are encrypted to the recipient's
   long-term keys. If those keys are extracted from a phone, recorded
   traffic can be decrypted.
-- **Signatures are not post-quantum.** ECDSA could be broken by a future
-  quantum computer, which would allow forgery. Confidentiality stays
-  protected by ML-KEM.
+- **Post-quantum signatures (experimental).** Announcements, direct messages
+  and group messages also carry an ML-DSA-65 signature. It is required only
+  from senders whose ML-DSA key this phone has already stored. The first key
+  seen is kept and is not part of the displayed fingerprint, so an attacker
+  able to break ECDSA before that first exchange could substitute a key.
+- **Kuznyechik layer (experimental).** On by default: Kuznyechik-CTR with
+  HMAC-Streebog-256 inside AES-GCM, for group messages and for direct messages
+  to contacts that announced support. It is a custom composition that has not
+  been reviewed, and it adds nothing against weak passphrases or stolen keys.
 - **First-contact trust.** Unverified contacts can be impersonated.
 - **Replay.** Duplicate detection uses small in-memory caches (512 and 256
   entries) that reset when the app restarts. Messages carry no timestamp,
@@ -95,15 +124,24 @@ shows a warning.
   decryption attempt.
 - **Connection handling.** Peers are served one at a time, there is no read
   timeout, and a line is size-checked only after it has been read.
+- **Traffic patterns.** A random delay (200 to 600 ms by default, adjustable
+  or off in the menu) is added once per connection before queued messages are
+  sent. It does not hide that two phones exchange data, how often, or how many
+  bytes, and it should not be relied on against someone who records radio
+  traffic.
 - **Bluetooth transport.** The app uses insecure RFCOMM sockets, so
   Bluetooth pairing gives no protection here. Any device in range can open
   a connection. All security comes from the app layer.
-- **Metadata.** The device's Bluetooth name, public keys and the contact
-  list are sent in the clear to every connected peer (contacts are passed
-  on). Group frames reveal the room name and the sender's public key.
-- **Group passphrases.** The PBKDF2 salt comes from the room name, so weak
-  passphrases can be guessed offline from captured traffic. Everyone with
-  the passphrase can read everything, and members cannot be removed.
+- **Metadata.** The app-level announcement uses the generic name `MeshChat`
+  rather than the Android Bluetooth name. Contact-directory forwarding is
+  disabled by default and can be enabled in the menu; public keys still have
+  to be announced to establish direct chats. Bluetooth itself may expose
+  transport metadata, and group frames still reveal the room name and sender
+  key.
+- **Group passphrases.** New frames use per-message random Argon2id salts, but
+  weak passphrases remain vulnerable to offline guessing. Historical PBKDF2
+  frames used a salt derived from the room name. Everyone with the passphrase
+  can read group messages, and members cannot be removed.
 - **Compromised phone.** Malware or a rooted device can read messages and
   keys.
 
@@ -114,7 +152,7 @@ shows a warning.
 3. Replay protection that survives restarts (timestamps or counters).
 4. Forward secrecy (for example one-time prekeys or a ratchet).
 5. Stronger group keys (random salt, per-member keys).
-6. Post-quantum signatures when practical.
+6. Include the ML-DSA key in the verified fingerprint.
 7. Independent review of the crypto code.
 
 ## Reporting vulnerabilities
