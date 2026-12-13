@@ -1,5 +1,12 @@
 package com.example.meshchat
 
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import android.content.IntentFilter
+import android.content.Intent
+import android.content.BroadcastReceiver
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothClass
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothSocket
@@ -1569,7 +1576,7 @@ class Core private constructor(private val appCtx: Context) {
                 val keys = synchronized(contacts) { contacts.keys.toList() }
                 val key = keys.firstOrNull { cleanPin(pinOf(ub(it))) == want }
                 if (key == null) {
-                    say("[!] PIN belum ketemu. Dekatkan HP, tunggu, lalu coba lagi", YEL)
+                    connectByPin(want)
                 } else {
                     setVerified(key, true)
                     say("[ok] Terverifikasi: ${label(key)}", GREEN)
@@ -1578,6 +1585,103 @@ class Core private constructor(private val appCtx: Context) {
             else -> return false
         }
         return true
+    }
+
+    // ---------- PIN connect ----------
+
+    @Volatile
+    private var pinSearching = false
+
+    // Addresses added by PIN. The mesh loop connects to them like paired devices.
+    private fun pinPeers(): Set<String> =
+        prefs.getStringSet("pin_peers", emptySet())?.toSet().orEmpty()
+
+    private fun rememberPinPeer(address: String) {
+        prefs.edit().putStringSet("pin_peers", HashSet(pinPeers() + address)).apply()
+    }
+
+    // Scans nearby devices and connects to each one until a peer proves it owns the PIN.
+    @SuppressLint("MissingPermission")
+    private fun connectByPin(want: String) {
+        val adapter = bt ?: return
+        if (!adapter.isEnabled) {
+            say("[!] Bluetooth is off", YEL)
+            return
+        }
+        synchronized(lockObj) {
+            if (pinSearching) {
+                say("[..] Pencarian PIN masih berjalan", DIM)
+                return
+            }
+            pinSearching = true
+        }
+        val found = LinkedHashMap<String, BluetoothDevice>()
+        val done = CountDownLatch(1)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) {
+                if (i?.action == BluetoothAdapter.ACTION_DISCOVERY_FINISHED) {
+                    done.countDown()
+                    return
+                }
+                @Suppress("DEPRECATION")
+                val dev = i?.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+                synchronized(found) { found[dev.address] = dev }
+            }
+        }
+        try {
+            val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
+            filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+            if (Build.VERSION.SDK_INT >= 33) {
+                appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                appCtx.registerReceiver(receiver, filter)
+            }
+            try {
+                say("[..] Mencari HP teman (sekitar 1 menit)...", DIM)
+                adapter.cancelDiscovery()
+                if (!adapter.startDiscovery()) {
+                    say("[!] Pencarian gagal. Cek izin dan Lokasi", YEL)
+                    return
+                }
+                done.await(15, TimeUnit.SECONDS)
+                adapter.cancelDiscovery()
+            } finally {
+                appCtx.unregisterReceiver(receiver)
+            }
+            // Phones first; already paired devices are tried too.
+            val devices = (synchronized(found) { found.values.toList() } +
+                adapter.bondedDevices?.toList().orEmpty())
+                .distinctBy { it.address }
+                .sortedBy {
+                    if (it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.PHONE) 0 else 1
+                }
+            for (dev in devices) {
+                val peer = try {
+                    val sock = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
+                    try {
+                        sock.connect()
+                    } catch (e: Exception) {
+                        sock.close()
+                        throw e
+                    }
+                    exchange(sock, isClient = true)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                // Only the peer's own key counts, never a forwarded contact.
+                if (cleanPin(pinOf(ub(peer))) == want && synchronized(contacts) { peer in contacts }) {
+                    rememberPinPeer(dev.address)
+                    setVerified(peer, true)
+                    say("[ok] Tersambung: ${label(peer)}", GREEN)
+                    return
+                }
+            }
+            say("[!] PIN tidak ketemu. HP teman harus dekat, MeshChat terbuka, dan 'terlihat'", YEL)
+        } catch (_: Exception) {
+            say("[!] Pencarian gagal. Cek izin Bluetooth dan Lokasi", YEL)
+        } finally {
+            pinSearching = false
+        }
     }
 
     fun send(text: String, targetKey: String?, onDone: () -> Unit) {
@@ -1892,12 +1996,16 @@ class Core private constructor(private val appCtx: Context) {
         Thread {
             while (!stopRequested) {
                 val bonded = try {
-                    adapter.bondedDevices?.toList().orEmpty()
+                    val paired = adapter.bondedDevices?.toList().orEmpty()
+                    val byPin = pinPeers()
+                        .filter { a -> paired.none { it.address == a } }
+                        .map { adapter.getRemoteDevice(it) }
+                    paired + byPin
                 } catch (_: Exception) {
                     emptyList()
                 }
                 for (dev in bonded) {
-                    if (stopRequested) break
+                    if (stopRequested || pinSearching) break
                     try {
                         adapter.cancelDiscovery()
                         val sock: BluetoothSocket = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
@@ -1934,7 +2042,7 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
-    private fun exchange(socket: BluetoothSocket, isClient: Boolean) {
+    private fun exchange(socket: BluetoothSocket, isClient: Boolean): String? {
         // Bluetooth sockets have no read timeout, so a watchdog closes the socket when
         // the exchange takes too long (stalled or slow-drip peer).
         val watchdog = Thread {
@@ -1947,13 +2055,15 @@ class Core private constructor(private val appCtx: Context) {
         watchdog.isDaemon = true
         watchdog.start()
         try {
-            exchangeInner(socket, isClient)
+            return exchangeInner(socket, isClient)
         } finally {
             watchdog.interrupt()
         }
     }
 
-    private fun exchangeInner(socket: BluetoothSocket, isClient: Boolean) {
+    // Returns the key in the peer's first PUB frame, which is the peer's own.
+    private fun exchangeInner(socket: BluetoothSocket, isClient: Boolean): String? {
+        var peerKey: String? = null
         socket.use { sock ->
             val writer = sock.outputStream.bufferedWriter(Charsets.UTF_8)
             val reader = sock.inputStream.bufferedReader(Charsets.UTF_8)
@@ -2050,6 +2160,9 @@ class Core private constructor(private val appCtx: Context) {
                     frames++
                     // One malformed line must not abort the whole exchange.
                     try {
+                        if (peerKey == null && line.startsWith("PUB|")) {
+                            peerKey = line.split("|").getOrNull(2)
+                        }
                         onWireLine(line)
                     } catch (_: Exception) {
                     }
@@ -2064,6 +2177,7 @@ class Core private constructor(private val appCtx: Context) {
                 pushFrames()
             }
         }
+        return peerKey
     }
 
     companion object {

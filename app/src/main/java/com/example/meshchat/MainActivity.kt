@@ -1,5 +1,7 @@
 package com.example.meshchat
 
+import android.widget.Button
+import android.bluetooth.BluetoothAdapter
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -90,6 +92,7 @@ class MainActivity : Activity(), UiHook {
         private const val KEY_LEFT_AT = "left_at"
         private const val KEY_PERM_ASKED = "perm_asked"
         private const val REQ_PERMS = 1
+        private const val REQ_PIN_PERMS = 7301
         private const val REQ_PHOTO = 2002
         private const val AVATAR_PX = 256
         private const val MAX_BUBBLES = 300
@@ -1105,13 +1108,24 @@ class MainActivity : Activity(), UiHook {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         }
         box.addView(friendInp)
+        box.addView(Button(this).apply {
+            text = "BUAT HP SAYA TERLIHAT"
+            setOnClickListener {
+                if (pinPermsOk()) {
+                    startActivity(
+                        Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                            .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
+                    )
+                }
+            }
+        })
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
             .setTitle("PIN")
             .setView(box)
             .setPositiveButton("TAMBAH") { _, _ ->
-                core.send("/add ${friendInp.text}", null) {}
+                if (pinPermsOk()) core.send("/add ${friendInp.text}", null) {}
             }
             .setNeutralButton("SALIN PIN") { _, _ ->
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1119,6 +1133,24 @@ class MainActivity : Activity(), UiHook {
             }
             .setNegativeButton("TUTUP", null)
             .show()
+    }
+
+    // Asks for the permissions that searching and being visible need. True if all are granted.
+    private fun pinPermsOk(): Boolean {
+        val need = if (Build.VERSION.SDK_INT >= 31) {
+            listOf(
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_ADVERTISE
+            )
+        } else {
+            listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        val miss = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (miss.isEmpty()) return true
+        requestPermissions(miss.toTypedArray(), REQ_PIN_PERMS)
+        core.say("[..] Beri izin, lalu buka menu PIN lagi", DIM)
+        return false
     }
 
     fun profileDialog() {
