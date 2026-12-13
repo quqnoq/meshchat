@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/logo.svg" width="160" alt="MeshChat">
-</p>
-
 # MeshChat
 
 [![Build MeshChat](https://github.com/quqnoq/meshchat/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/quqnoq/meshchat/actions/workflows/build.yml)
