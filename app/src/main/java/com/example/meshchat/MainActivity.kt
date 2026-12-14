@@ -47,7 +47,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
-import java.security.MessageDigest
 
 @SuppressLint("MissingPermission")
 class MainActivity : Activity(), UiHook {
@@ -71,6 +70,7 @@ class MainActivity : Activity(), UiHook {
     lateinit var sendTv: TextView
 
     private var activeDialog: AlertDialog? = null
+    private var pendingPinAction: (() -> Unit)? = null
     private var clearClipRunnable: Runnable? = null
     private var sendGuardRunnable: Runnable? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -409,6 +409,16 @@ class MainActivity : Activity(), UiHook {
     override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) {
         @Suppress("DEPRECATION")
         super.onRequestPermissionsResult(r, p, g)
+        if (r == REQ_PIN_PERMS) {
+            val action = pendingPinAction
+            pendingPinAction = null
+            if (g.isNotEmpty() && g.all { it == PackageManager.PERMISSION_GRANTED }) {
+                action?.invoke()
+            } else {
+                core.say(I18n.permNeeded(core.lang), YEL)
+            }
+            return
+        }
         if (r != REQ_PERMS) return
         val btOk = Build.VERSION.SDK_INT < 31 ||
             (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
@@ -1076,22 +1086,9 @@ class MainActivity : Activity(), UiHook {
             .show()
     }
 
-    // Must match pinOf() in Core.kt.
-    private fun myPin(): String {
-        val abc = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-        val h = MessageDigest.getInstance("SHA-256").digest(core.ident.pubDer)
-        var bits = 0L
-        for (i in 0 until 8) bits = (bits shl 8) or (h[i].toLong() and 0xFF)
-        return (0 until 12)
-            .map { abc[((bits ushr (59 - 5 * it)) and 31).toInt()] }
-            .joinToString("")
-            .chunked(4)
-            .joinToString("-")
-    }
-
     fun pinDialog() {
         if (locked || isFinishing || isDestroyed) return
-        val pin = myPin()
+        val pin = pinOf(core.ident.pubDer)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(6))
@@ -1111,7 +1108,7 @@ class MainActivity : Activity(), UiHook {
         box.addView(Button(this).apply {
             text = "BUAT HP SAYA TERLIHAT"
             setOnClickListener {
-                if (pinPermsOk()) {
+                withPinPerms {
                     startActivity(
                         Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
                             .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
@@ -1125,7 +1122,8 @@ class MainActivity : Activity(), UiHook {
             .setTitle("PIN")
             .setView(box)
             .setPositiveButton("TAMBAH") { _, _ ->
-                if (pinPermsOk()) core.send("/add ${friendInp.text}", null) {}
+                val command = "/add ${friendInp.text}"
+                withPinPerms { core.send(command, null) {} }
             }
             .setNeutralButton("SALIN PIN") { _, _ ->
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1135,8 +1133,8 @@ class MainActivity : Activity(), UiHook {
             .show()
     }
 
-    // Asks for the permissions that searching and being visible need. True if all are granted.
-    private fun pinPermsOk(): Boolean {
+    // Runs the action once the permissions for searching and being visible are granted.
+    private fun withPinPerms(action: () -> Unit) {
         val need = if (Build.VERSION.SDK_INT >= 31) {
             listOf(
                 Manifest.permission.BLUETOOTH_CONNECT,
@@ -1147,10 +1145,12 @@ class MainActivity : Activity(), UiHook {
             listOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
         val miss = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (miss.isEmpty()) return true
+        if (miss.isEmpty()) {
+            action()
+            return
+        }
+        pendingPinAction = action
         requestPermissions(miss.toTypedArray(), REQ_PIN_PERMS)
-        core.say("[..] Beri izin, lalu buka menu PIN lagi", DIM)
-        return false
     }
 
     fun profileDialog() {

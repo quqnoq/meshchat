@@ -16,33 +16,7 @@ fun pinOf(pubDer: ByteArray): String {
         .joinToString("-")
 }
 
-private fun cleanPin(s: String): String =
+fun cleanPin(s: String): String =
     s.uppercase()
         .replace('O', '0').replace('I', '1').replace('L', '1')
         .filter { it.isLetterOrDigit() }
-
-// Perintah chat: "/pin" dan "/add XXXX-XXXX-XXXX".
-// true = teks adalah perintah, jadi jangan dikirim sebagai pesan.
-fun Core.handlePinCommand(text: String): Boolean {
-    val parts = text.trim().split(Regex("\\s+"), limit = 2)
-    when (parts[0].lowercase()) {
-        "/pin" -> say("[ok] PIN saya: ${pinOf(ident.pubDer)}", GREEN)
-        "/add" -> {
-            val want = cleanPin(parts.getOrElse(1) { "" })
-            if (want.length != 12) {
-                say("[!] Format: /add XXXX-XXXX-XXXX", YEL)
-                return true
-            }
-            val keys = synchronized(contacts) { contacts.keys.toList() }
-            val key = keys.firstOrNull { cleanPin(pinOf(ub(it))) == want }
-            if (key == null) {
-                say("[!] PIN belum ketemu. Dekatkan HP, tunggu, lalu coba lagi", YEL)
-            } else {
-                setVerified(key, true)
-                say("[ok] Terverifikasi: ${label(key)}", GREEN)
-            }
-        }
-        else -> return false
-    }
-    return true
-}

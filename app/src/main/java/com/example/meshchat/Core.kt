@@ -12,6 +12,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.SharedPreferences
+import android.location.LocationManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -1576,7 +1577,7 @@ class Core private constructor(private val appCtx: Context) {
                 val keys = synchronized(contacts) { contacts.keys.toList() }
                 val key = keys.firstOrNull { cleanPin(pinOf(ub(it))) == want }
                 if (key == null) {
-                    connectByPin(want)
+                    Thread { connectByPin(want) }.start()
                 } else {
                     setVerified(key, true)
                     say("[ok] Terverifikasi: ${label(key)}", GREEN)
@@ -1608,6 +1609,15 @@ class Core private constructor(private val appCtx: Context) {
             say("[!] Bluetooth is off", YEL)
             return
         }
+        if (Build.VERSION.SDK_INT in 23..30) {
+            val lm = appCtx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val on = lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            if (!on) {
+                say("[!] Nyalakan Lokasi dulu, lalu coba lagi", YEL)
+                return
+            }
+        }
         synchronized(lockObj) {
             if (pinSearching) {
                 say("[..] Pencarian PIN masih berjalan", DIM)
@@ -1617,10 +1627,15 @@ class Core private constructor(private val appCtx: Context) {
         }
         val found = LinkedHashMap<String, BluetoothDevice>()
         val done = CountDownLatch(1)
+        var started = false
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, i: Intent?) {
+                if (i?.action == BluetoothAdapter.ACTION_DISCOVERY_STARTED) {
+                    started = true
+                    return
+                }
                 if (i?.action == BluetoothAdapter.ACTION_DISCOVERY_FINISHED) {
-                    done.countDown()
+                    if (started) done.countDown()
                     return
                 }
                 @Suppress("DEPRECATION")
@@ -1630,6 +1645,7 @@ class Core private constructor(private val appCtx: Context) {
         }
         try {
             val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
+            filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED)
             filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
             if (Build.VERSION.SDK_INT >= 33) {
                 appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
@@ -1655,7 +1671,8 @@ class Core private constructor(private val appCtx: Context) {
                 .sortedBy {
                     if (it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.PHONE) 0 else 1
                 }
-            for (dev in devices) {
+            for ((n, dev) in devices.withIndex()) {
+                say("[..] Mencoba HP ${n + 1} dari ${devices.size}...", DIM)
                 val peer = try {
                     val sock = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
                     try {
