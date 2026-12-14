@@ -1,6 +1,9 @@
 package com.example.meshchat
 
 import android.widget.Button
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import com.journeyapps.barcodescanner.CaptureActivity
 import android.bluetooth.BluetoothAdapter
 import android.Manifest
 import android.annotation.SuppressLint
@@ -93,6 +96,8 @@ class MainActivity : Activity(), UiHook {
         private const val KEY_PERM_ASKED = "perm_asked"
         private const val REQ_PERMS = 1
         private const val REQ_PIN_PERMS = 7301
+        private const val REQ_SCAN = 7302
+        private const val QR_PREFIX = "meshchat:"
         private const val REQ_PHOTO = 2002
         private const val AVATAR_PX = 256
         private const val MAX_BUBBLES = 300
@@ -289,6 +294,12 @@ class MainActivity : Activity(), UiHook {
         if (requestCode == REQ_PHOTO) {
             if (resultCode == RESULT_OK) {
                 data?.data?.let { saveAvatar(it) }
+            }
+            return
+        }
+        if (requestCode == REQ_SCAN) {
+            if (resultCode == RESULT_OK) {
+                addByQr(data?.getStringExtra("SCAN_RESULT").orEmpty())
             }
             return
         }
@@ -1105,6 +1116,17 @@ class MainActivity : Activity(), UiHook {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         }
         box.addView(friendInp)
+        box.addView(ImageView(this).apply {
+            setImageBitmap(qrBitmap(QR_PREFIX + pin, dp(200)))
+            contentDescription = "Kode QR PIN saya"
+        }, 0)
+        box.addView(Button(this).apply {
+            text = "SCAN KODE TEMAN"
+            setOnClickListener {
+                dismissDialog()
+                startScan()
+            }
+        })
         box.addView(Button(this).apply {
             text = "BUAT HP SAYA TERLIHAT"
             setOnClickListener {
@@ -1120,7 +1142,7 @@ class MainActivity : Activity(), UiHook {
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
             .setTitle("PIN")
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("TAMBAH") { _, _ ->
                 val command = "/add ${friendInp.text}"
                 withPinPerms { core.send(command, null) {} }
@@ -1131,6 +1153,33 @@ class MainActivity : Activity(), UiHook {
             }
             .setNegativeButton("TUTUP", null)
             .show()
+    }
+
+    private fun qrBitmap(text: String, size: Int): Bitmap {
+        val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
+        val px = IntArray(m.width * m.height) { i ->
+            if (m.get(i % m.width, i / m.width)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+        }
+        return Bitmap.createBitmap(px, m.width, m.height, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun startScan() {
+        val i = Intent(this, CaptureActivity::class.java)
+            .setAction("com.google.zxing.client.android.SCAN")
+            .putExtra("SCAN_FORMATS", "QR_CODE")
+            .putExtra("BEEP_ENABLED", false)
+            .putExtra("PROMPT_MESSAGE", "Arahkan ke kode QR teman")
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, REQ_SCAN)
+    }
+
+    private fun addByQr(code: String) {
+        val pin = code.removePrefix(QR_PREFIX)
+        if (!code.startsWith(QR_PREFIX) || cleanPin(pin).length != 12) {
+            core.say("[!] Itu bukan kode MeshChat", YEL)
+            return
+        }
+        withPinPerms { core.send("/add $pin", null) {} }
     }
 
     // Runs the action once the permissions for searching and being visible are granted.
