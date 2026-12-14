@@ -1545,24 +1545,6 @@ class Core private constructor(private val appCtx: Context) {
 
     // ---------- PIN ----------
 
-    // 12-character PIN (60 bits) from SHA-256 of the EC public key.
-    private fun pinOf(pubDer: ByteArray): String {
-        val abc = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-        val h = MessageDigest.getInstance("SHA-256").digest(pubDer)
-        var bits = 0L
-        for (i in 0 until 8) bits = (bits shl 8) or (h[i].toLong() and 0xFF)
-        return (0 until 12)
-            .map { abc[((bits ushr (59 - 5 * it)) and 31).toInt()] }
-            .joinToString("")
-            .chunked(4)
-            .joinToString("-")
-    }
-
-    private fun cleanPin(s: String): String =
-        s.uppercase()
-            .replace('O', '0').replace('I', '1').replace('L', '1')
-            .filter { it.isLetterOrDigit() }
-
     // Chat commands "/pin" and "/add XXXX-XXXX-XXXX". True = do not send the text.
     private fun handlePinCommand(text: String): Boolean {
         val parts = text.trim().split(Regex("\\s+"), limit = 2)
