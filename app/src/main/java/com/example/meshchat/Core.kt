@@ -1090,6 +1090,8 @@ class Core private constructor(private val appCtx: Context) {
                 return kg.generateKey()
             } catch (_: StrongBoxUnavailableException) {
                 // StrongBox is optional on Android 9+; retain Keystore protection.
+                // The flag must be cleared, or the fallback asks for StrongBox again.
+                builder.setIsStrongBoxBacked(false)
             }
         }
         kg.init(builder.build())
