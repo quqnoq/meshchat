@@ -1300,6 +1300,16 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    // Name shown in my header and sent in my signed announcements.
+    val username: String
+        get() = prefs.getString("username", null) ?: "MeshChat"
+
+    fun updateUsername(raw: String) {
+        // No ✓ (it marks verified contacts) and no ':' (used when contacts are saved).
+        val name = cleanName(raw.replace("✓", "").replace(":", "")).trim()
+        prefs.edit().putString("username", name.ifEmpty { null }).apply()
+    }
+
     fun updateGroupMode(enabled: Boolean) {
         groupMode = enabled
         prefs.edit().putBoolean("group_mode", enabled).apply()
@@ -2068,7 +2078,7 @@ class Core private constructor(private val appCtx: Context) {
             val reader = sock.inputStream.bufferedReader(Charsets.UTF_8)
 
             fun pushFrames() {
-                val myName = "MeshChat"
+                val myName = username
                 val mySig = MeshCrypto.signPub(ident.priv, myName, ident.pubDer, ident.kemPub)
                 writer.write("PUB|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}|${b64(mySig)}\n")
                 val myV2Sig = MeshCrypto.signPubV2(
