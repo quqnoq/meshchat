@@ -500,7 +500,8 @@ class MainActivity : Activity(), UiHook {
         scroll.setBackgroundColor(t.bgc)
         headerBar.setBackgroundColor(t.hd)
         targetBar.setBackgroundColor(t.hd)
-        logoIv.setColorFilter(t.hdt)
+        logoIv.background = ovalBg(t.acc)
+        logoIv.setColorFilter(t.accT)
         titleTv.setTextColor(t.hdt)
         subTv.setTextColor(t.sub)
         menuTv.setTextColor(t.hdt)
@@ -830,33 +831,40 @@ class MainActivity : Activity(), UiHook {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(8), 0)
         }
-        // The mesh logo replaces the "MeshChat" text.
+        // My username, with the mesh logo as a small badge next to it.
         // It is looked up by name at runtime, so the build does not fail
         // if mesh_logo_96.png is missing from res/drawable.
         val logoRes = resources.getIdentifier("mesh_logo_96", "drawable", packageName)
         logoIv = ImageView(this).apply {
             if (logoRes != 0) setImageResource(logoRes)
-            scaleType = ImageView.ScaleType.FIT_START
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(3), dp(3), dp(3), dp(3))
             visibility = if (logoRes != 0) View.VISIBLE else View.GONE
         }
-        // Fallback: shown only if the logo is not found
         titleTv = TextView(this).apply {
-            text = "MeshChat"
+            text = core.username
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
-            visibility = if (logoRes != 0) View.GONE else View.VISIBLE
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = dp(200)
+            setOnClickListener { usernameDialog() }
         }
         subTv = TextView(this).apply {
             textSize = 11f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        col.addView(
+        val nameRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        nameRow.addView(titleTv)
+        nameRow.addView(
             logoIv,
-            LinearLayout.LayoutParams(dp(30), dp(30)).apply { bottomMargin = dp(2) }
+            LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(5) }
         )
-        col.addView(titleTv)
+        col.addView(nameRow)
         col.addView(subTv)
         headerBar.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -1229,6 +1237,10 @@ class MainActivity : Activity(), UiHook {
             row.addView(dot, lp)
         }
         box.addView(row)
+        box.addView(Button(this).apply {
+            text = "UBAH USERNAME"
+            setOnClickListener { usernameDialog() }
+        })
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
@@ -1240,6 +1252,26 @@ class MainActivity : Activity(), UiHook {
                 core.setAccent(-1)
                 applyTheme()
             }
+            .show()
+    }
+
+    private fun usernameDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val input = EditText(this).apply {
+            hint = "Username"
+            setText(core.username)
+            filters = arrayOf(InputFilter.LengthFilter(32))
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("Username")
+            .setView(input)
+            .setPositiveButton("SIMPAN") { _, _ ->
+                core.updateUsername(input.text.toString())
+                titleTv.text = core.username
+            }
+            .setNegativeButton("BATAL", null)
             .show()
     }
 
