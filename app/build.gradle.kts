@@ -46,7 +46,7 @@ android {
 }
 
 dependencies {
-    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     // QR codes. Non-transitive with core 3.3.x keeps Android 6.0 (minSdk 23) working.
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }
     implementation("com.google.zxing:core:3.3.3")
