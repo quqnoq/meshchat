@@ -1156,6 +1156,9 @@ class MainActivity : Activity(), UiHook {
         val gostIndex = menuItems.size
         menuItems.add("Kuznyechik (GOST) layer: ${if (core.gostLayer) "ON" else "OFF"}")
 
+        val soundIndex = menuItems.size
+        menuItems.add("Nada dering: ${if (core.soundOn) "ON" else "OFF"}")
+
         val pinIndex = menuItems.size
         menuItems.add("PIN")
 
@@ -1173,6 +1176,7 @@ class MainActivity : Activity(), UiHook {
                 i == 3 || i == 4 || i == 6 -> purple
                 i == 5 -> green
                 i == pinIndex -> pink
+                i == soundIndex -> blue
                 i == contactShareIndex || i == jitterIndex -> orange
                 else -> green
             }
@@ -1191,6 +1195,12 @@ class MainActivity : Activity(), UiHook {
             .setAdapter(colorMenuAdapter(menuItems, menuColors)) { _, which ->
                 if (which == pinIndex) {
                     pinDialog()
+                } else if (which == soundIndex) {
+                    core.updateSound(!core.soundOn)
+                    core.say(
+                        if (core.soundOn) "[ok] Nada dering menyala" else "[ok] Nada dering mati",
+                        GREEN
+                    )
                 } else if (which == gostIndex) {
                     core.updateGostLayer(!core.gostLayer)
                     core.say(

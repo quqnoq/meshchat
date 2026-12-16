@@ -14,6 +14,12 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.location.LocationManager
 import android.os.Build
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
@@ -972,6 +978,10 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var shareContactDirectory: Boolean = false
 
+    // Sound (or vibration, in vibrate mode) when a message arrives.
+    @Volatile
+    var soundOn: Boolean = true
+
     @Volatile
     var jitterLevel: Int = Jitter.DEFAULT_LEVEL
 
@@ -1007,6 +1017,7 @@ class Core private constructor(private val appCtx: Context) {
         groupName = cleanName(prefs.getString("group_name", "mesh-room") ?: "mesh-room").ifEmpty { "mesh-room" }
         groupDoubleEncryption = prefs.getBoolean("group_double_encryption", true)
         shareContactDirectory = prefs.getBoolean("share_contact_directory", false)
+        soundOn = prefs.getBoolean("sound_on", true)
         gostLayer = prefs.getBoolean("gost_layer", true)
         jitterLevel = prefs.getInt("jitter_level", Jitter.DEFAULT_LEVEL)
             .coerceIn(0, Jitter.LEVELS.size - 1)
@@ -1277,7 +1288,62 @@ class Core private constructor(private val appCtx: Context) {
                 items.removeAt(0)
             }
         }
+        if (item.kind == 1) playIncomingSound()
         ui?.onItem(item)
+    }
+
+    fun updateSound(enabled: Boolean) {
+        soundOn = enabled
+        prefs.edit().putBoolean("sound_on", enabled).apply()
+    }
+
+    private var lastSoundAt = 0L
+    private var ringtone: Ringtone? = null
+
+    // Plays the default notification sound for a received message. It follows the
+    // phone's ringer mode: silent stays silent, vibrate mode vibrates once. Messages
+    // that arrive within 1.5 seconds of each other share one sound.
+    private fun playIncomingSound() {
+        if (!soundOn) return
+        val now = System.currentTimeMillis()
+        synchronized(this) {
+            if (now - lastSoundAt < 1500L) return
+            lastSoundAt = now
+        }
+        try {
+            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            when (am.ringerMode) {
+                AudioManager.RINGER_MODE_NORMAL -> {
+                    val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                    val r = RingtoneManager.getRingtone(appCtx, uri) ?: return
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        r.audioAttributes = AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    } else {
+                        @Suppress("DEPRECATION")
+                        r.streamType = AudioManager.STREAM_NOTIFICATION
+                    }
+                    ringtone?.stop()
+                    ringtone = r
+                    r.play()
+                }
+                AudioManager.RINGER_MODE_VIBRATE -> {
+                    @Suppress("DEPRECATION")
+                    val v = appCtx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                    if (v != null && v.hasVibrator()) {
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            v.vibrate(VibrationEffect.createOneShot(250L, VibrationEffect.DEFAULT_AMPLITUDE))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            v.vibrate(250L)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
     }
 
     fun clearUnread() {
