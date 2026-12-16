@@ -726,13 +726,30 @@ class MainActivity : Activity(), UiHook {
         // then wraps the text with no limit on the number of lines.
         val sealLocked = !out && item.sealState == 1
         val idLang = core.lang == Lang.ID
+        // Sealed messages show only their random-looking code, on both phones. The sender
+        // can tap their own message to read it (this phone only, nothing is sent).
+        val codeText = when {
+            sealLocked -> item.text
+            out && item.sealState in 1..2 -> item.code
+            else -> ""
+        }
+        val showCode = codeText.isNotEmpty()
+        val codePreview = codeText.take(SEALED_PREVIEW_CHARS) +
+            (if (codeText.length > SEALED_PREVIEW_CHARS) "…" else "")
         val msgTv = TextView(this).apply {
-            // A locked message shows only its random-looking code.
-            text = if (sealLocked) item.text.take(SEALED_PREVIEW_CHARS) +
-                (if (item.text.length > SEALED_PREVIEW_CHARS) "…" else "") else item.text
-            if (sealLocked) typeface = Typeface.MONOSPACE
-            textSize = if (sealLocked) 12f else 15f
+            text = if (showCode) codePreview else item.text
+            if (showCode) typeface = Typeface.MONOSPACE
+            textSize = if (showCode) 12f else 15f
             setTextColor(if (sealLocked) t.sub else if (out) t.outT else t.inT)
+            if (showCode && out) {
+                var plain = false
+                setOnClickListener {
+                    plain = !plain
+                    text = if (plain) item.text else codePreview
+                    typeface = if (plain) Typeface.DEFAULT else Typeface.MONOSPACE
+                    textSize = if (plain) 15f else 12f
+                }
+            }
             maxWidth = maxW
             maxLines = Int.MAX_VALUE
             ellipsize = null

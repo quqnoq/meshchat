@@ -51,4 +51,14 @@ class SealedMessageTest {
         assertFalse(a.blob.contentEquals(b.blob))
         assertNotNull(MeshCrypto.unseal(a.id, a.key, a.blob))
     }
+
+    @Test
+    fun shortAndLongMessagesGiveACodeOfTheSameLength() {
+        val short = MeshCrypto.seal("y")
+        val longer = MeshCrypto.seal("a".repeat(200))
+        assertEquals(short.blob.size, longer.blob.size)
+        assertEquals(true, short.blob.size >= 256)
+        assertEquals("y", MeshCrypto.unseal(short.id, short.key, short.blob))
+        assertEquals("a".repeat(200), MeshCrypto.unseal(longer.id, longer.key, longer.blob))
+    }
 }

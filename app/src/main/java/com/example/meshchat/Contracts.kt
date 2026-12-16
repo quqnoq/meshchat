@@ -26,7 +26,9 @@ data class ChatItem(
     // Incoming: 1 = locked (text is the random-looking code), 2 = opened.
     // Outgoing: 1 = unlock code not sent yet, 2 = unlock code sent.
     val sealId: String = "",
-    val sealState: Int = 0
+    val sealState: Int = 0,
+    // Outgoing sealed messages: the random-looking code the receiver sees.
+    val code: String = ""
 )
 
 interface UiHook {
