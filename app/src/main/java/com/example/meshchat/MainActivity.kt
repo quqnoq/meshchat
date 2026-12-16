@@ -106,6 +106,7 @@ class MainActivity : Activity(), UiHook {
         private const val AVATAR_PX = 256
         private const val MAX_BUBBLES = 300
         private const val MAX_MSG_LEN = 2000
+        private const val SEALED_PREVIEW_CHARS = 240
         private const val MAX_GROUP_NAME_LEN = 32
         private const val NEAR_BOTTOM_DP = 80
         private const val SEND_GUARD_MS = 4000L
@@ -453,6 +454,14 @@ class MainActivity : Activity(), UiHook {
         }
     }
 
+    override fun onItemsChanged() {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed && !locked) {
+                rebuildChat()
+            }
+        }
+    }
+
     override fun onContacts() {
         runOnUiThread {
             if (!isFinishing && !isDestroyed && !locked) {
@@ -667,24 +676,6 @@ class MainActivity : Activity(), UiHook {
         }
     }
 
-    /**
-     * Deterministic random-looking code for a message (same message -> same code,
-     * so the bubble does not change when the list is redrawn). Display only:
-     * the real encryption happens in MeshCrypto before anything is sent.
-     */
-    fun scrambleForDisplay(item: ChatItem): String {
-        val md = java.security.MessageDigest.getInstance("SHA-256")
-        val seed = md.digest("${item.ts}|${item.who}|${item.text}".toByteArray(Charsets.UTF_8))
-        val len = (item.text.length.coerceIn(1, 200) * 2).coerceAtLeast(16)
-        val out = StringBuilder(len)
-        var block = seed
-        while (out.length < len) {
-            block = md.digest(block)
-            out.append(android.util.Base64.encodeToString(block, android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING))
-        }
-        return out.substring(0, len)
-    }
-
     fun bubbleView(item: ChatItem): View {
         val t = theme()
         val screenW = resources.displayMetrics.widthPixels
@@ -733,18 +724,15 @@ class MainActivity : Activity(), UiHook {
 
         // Android sizes the bubble (WRAP_CONTENT) up to maxW,
         // then wraps the text with no limit on the number of lines.
+        val sealLocked = !out && item.sealState == 1
+        val idLang = core.lang == Lang.ID
         val msgTv = TextView(this).apply {
-            // Display mask: show a random-looking code instead of the plain text.
-            // Tap the message to reveal or hide the real text.
-            var revealed = false
-            val masked = scrambleForDisplay(item)
-            text = masked
-            setOnClickListener {
-                revealed = !revealed
-                text = if (revealed) item.text else masked
-            }
-            textSize = 15f
-            setTextColor(if (out) t.outT else t.inT)
+            // A locked message shows only its random-looking code.
+            text = if (sealLocked) item.text.take(SEALED_PREVIEW_CHARS) +
+                (if (item.text.length > SEALED_PREVIEW_CHARS) "…" else "") else item.text
+            if (sealLocked) typeface = Typeface.MONOSPACE
+            textSize = if (sealLocked) 12f else 15f
+            setTextColor(if (sealLocked) t.sub else if (out) t.outT else t.inT)
             maxWidth = maxW
             maxLines = Int.MAX_VALUE
             ellipsize = null
@@ -757,6 +745,31 @@ class MainActivity : Activity(), UiHook {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
+        if (sealLocked) {
+            box.addView(TextView(this).apply {
+                text = if (idLang) "🔒 Terkunci. Menunggu kode buka dari pengirim"
+                else "🔒 Locked. Waiting for the sender's unlock code"
+                textSize = 11f
+                setTextColor(t.warn)
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+        if (out && item.sealState in 1..2) {
+            box.addView(TextView(this).apply {
+                text = when {
+                    item.sealState == 1 && idLang -> "🔑 Kirim kode buka"
+                    item.sealState == 1 -> "🔑 Send unlock code"
+                    idLang -> "🔑 Kode terkirim. Kirim ulang"
+                    else -> "🔑 Code sent. Send again"
+                }
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(t.acc)
+                setPadding(0, dp(6), 0, dp(2))
+                isClickable = true
+                setOnClickListener { core.sendUnlock(item.sealId) }
+            })
+        }
         col.addView(box)
 
         val metaLp = LinearLayout.LayoutParams(
@@ -1185,6 +1198,12 @@ class MainActivity : Activity(), UiHook {
         val soundIndex = menuItems.size
         menuItems.add("Nada dering: ${if (core.soundOn) "ON" else "OFF"}")
 
+        val sealIndex = menuItems.size
+        menuItems.add(
+            (if (l == Lang.ID) "Pesan terkunci (kode buka dari pengirim): " else "Sealed messages (unlock code from sender): ") +
+                (if (core.sealMode) "ON" else "OFF")
+        )
+
         val pinIndex = menuItems.size
         menuItems.add("PIN")
 
@@ -1221,6 +1240,13 @@ class MainActivity : Activity(), UiHook {
             .setAdapter(colorMenuAdapter(menuItems, menuColors)) { _, which ->
                 if (which == pinIndex) {
                     pinDialog()
+                } else if (which == sealIndex) {
+                    core.updateSealMode(!core.sealMode)
+                    core.say(
+                        if (core.sealMode) "[ok] Sealed messages enabled"
+                        else "[ok] Sealed messages disabled",
+                        GREEN
+                    )
                 } else if (which == soundIndex) {
                     core.updateSound(!core.soundOn)
                     core.say(
