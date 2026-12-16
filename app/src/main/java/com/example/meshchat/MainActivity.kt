@@ -667,6 +667,24 @@ class MainActivity : Activity(), UiHook {
         }
     }
 
+    /**
+     * Deterministic random-looking code for a message (same message -> same code,
+     * so the bubble does not change when the list is redrawn). Display only:
+     * the real encryption happens in MeshCrypto before anything is sent.
+     */
+    fun scrambleForDisplay(item: ChatItem): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val seed = md.digest("${item.ts}|${item.who}|${item.text}".toByteArray(Charsets.UTF_8))
+        val len = (item.text.length.coerceIn(1, 200) * 2).coerceAtLeast(16)
+        val out = StringBuilder(len)
+        var block = seed
+        while (out.length < len) {
+            block = md.digest(block)
+            out.append(android.util.Base64.encodeToString(block, android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING))
+        }
+        return out.substring(0, len)
+    }
+
     fun bubbleView(item: ChatItem): View {
         val t = theme()
         val screenW = resources.displayMetrics.widthPixels
@@ -716,7 +734,15 @@ class MainActivity : Activity(), UiHook {
         // Android sizes the bubble (WRAP_CONTENT) up to maxW,
         // then wraps the text with no limit on the number of lines.
         val msgTv = TextView(this).apply {
-            text = item.text
+            // Display mask: show a random-looking code instead of the plain text.
+            // Tap the message to reveal or hide the real text.
+            var revealed = false
+            val masked = scrambleForDisplay(item)
+            text = masked
+            setOnClickListener {
+                revealed = !revealed
+                text = if (revealed) item.text else masked
+            }
             textSize = 15f
             setTextColor(if (out) t.outT else t.inT)
             maxWidth = maxW
