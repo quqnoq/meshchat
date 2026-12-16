@@ -447,6 +447,76 @@ object MeshCrypto {
         ).joinToString("|")
     }
 
+    // ---- Sealed messages -------------------------------------------------------------
+    // A sealed message is sent in two steps over the normal direct-message channel:
+    //  1. SEAL: the text encrypted with a random 256-bit key K (AES-256-GCM, the packet
+    //     ID as associated data). The receiver can only show this random-looking code.
+    //  2. OPEN: later, only if the sender chooses, K itself. It travels as an ordinary
+    //     direct message, so it is protected by the hybrid ECDH + ML-KEM key exchange,
+    //     signed by the sender and readable only by the recipient's device.
+    // Both parts are wrapped again by wrap/wrapVersioned, so relays never see them.
+    const val SEAL_PREFIX = "\u0001SEAL1:"
+    const val OPEN_PREFIX = "\u0001OPEN1:"
+    private const val SEAL_KEY_LEN = 32
+
+    class Sealed(val id: ByteArray, val key: ByteArray, val blob: ByteArray) {
+        // The message body that goes into the normal direct-message channel.
+        val body: String get() = SEAL_PREFIX + b64(id) + ":" + b64(blob)
+    }
+
+    fun seal(plain: String): Sealed {
+        val rnd = SecureRandom()
+        val id = ByteArray(PKT_ID_LEN).also { rnd.nextBytes(it) }
+        val key = ByteArray(SEAL_KEY_LEN).also { rnd.nextBytes(it) }
+        val nonce = ByteArray(12).also { rnd.nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD(id)
+        val blob = nonce + cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return Sealed(id, key, blob)
+    }
+
+    fun openBody(id: ByteArray, key: ByteArray): String =
+        OPEN_PREFIX + b64(id) + ":" + b64(key)
+
+    // Returns (id, blob) or null.
+    fun parseSeal(text: String): Pair<ByteArray, ByteArray>? {
+        if (!text.startsWith(SEAL_PREFIX)) return null
+        val parts = text.removePrefix(SEAL_PREFIX).split(":")
+        if (parts.size != 2) return null
+        val id = ub(parts[0])
+        val blob = ub(parts[1])
+        if (id.size != PKT_ID_LEN || blob.size < 12 + 16) return null
+        return id to blob
+    }
+
+    // Returns (id, key) or null.
+    fun parseOpen(text: String): Pair<ByteArray, ByteArray>? {
+        if (!text.startsWith(OPEN_PREFIX)) return null
+        val parts = text.removePrefix(OPEN_PREFIX).split(":")
+        if (parts.size != 2) return null
+        val id = ub(parts[0])
+        val key = ub(parts[1])
+        if (id.size != PKT_ID_LEN || key.size != SEAL_KEY_LEN) return null
+        return id to key
+    }
+
+    fun unseal(id: ByteArray, key: ByteArray, blob: ByteArray): String? = try {
+        if (blob.size < 12 + 16 || key.size != SEAL_KEY_LEN) {
+            null
+        } else {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"),
+                GCMParameterSpec(128, blob.copyOfRange(0, 12))
+            )
+            cipher.updateAAD(id)
+            String(cipher.doFinal(blob.copyOfRange(12, blob.size)), Charsets.UTF_8)
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     fun wrapVersioned(
         text: String,
         recipDer: ByteArray,
@@ -988,6 +1058,10 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var gostLayer: Boolean = true
 
+    // Direct messages are sent sealed: the receiver sees a random-looking code until the
+    // sender sends the unlock code.
+    var sealMode: Boolean = true
+
     @Volatile
     var themeIdx: Int = 0
 
@@ -1019,6 +1093,7 @@ class Core private constructor(private val appCtx: Context) {
         shareContactDirectory = prefs.getBoolean("share_contact_directory", false)
         soundOn = prefs.getBoolean("sound_on", true)
         gostLayer = prefs.getBoolean("gost_layer", true)
+        sealMode = prefs.getBoolean("seal_mode", true)
         jitterLevel = prefs.getInt("jitter_level", Jitter.DEFAULT_LEVEL)
             .coerceIn(0, Jitter.LEVELS.size - 1)
         synchronized(kem1024Contacts) {
@@ -1593,6 +1668,11 @@ class Core private constructor(private val appCtx: Context) {
         prefs.edit().putBoolean("share_contact_directory", enabled).apply()
     }
 
+    fun updateSealMode(enabled: Boolean) {
+        sealMode = enabled
+        prefs.edit().putBoolean("seal_mode", enabled).apply()
+    }
+
     fun updateGostLayer(enabled: Boolean) {
         gostLayer = enabled
         prefs.edit().putBoolean("gost_layer", enabled).apply()
@@ -1832,54 +1912,168 @@ class Core private constructor(private val appCtx: Context) {
                 }
 
                 val recip = targetKey ?: return@Thread
-                val recipDer = ub(recip)
-                if (recipDer.isEmpty()) {
-                    say("[!] Invalid recipient key", YEL)
-                    return@Thread
-                }
-
-                val recipientKeys = synchronized(contacts) {
-                    Triple(
-                        recip in versionedContacts,
-                        kemKeys[recip],
-                        kem1024Keys[recip]
-                    )
-                }
-                val kemVersion = if (usesKem1024(recip)) 1024 else 768
-                val recipKem = (if (kemVersion == 1024) recipientKeys.third else recipientKeys.second)
-                    ?.let { ub(it) }
-                val expectedLen = if (kemVersion == 1024) {
-                    MeshCrypto.KEM_1024_PUB_LEN
-                } else {
-                    MeshCrypto.KEM_PUB_LEN
-                }
-                if (recipKem == null || recipKem.size != expectedLen) {
-                    say("[!] Contact has not sent an ML-KEM key yet (both phones must run the latest version)", YEL)
-                    return@Thread
-                }
-
-                val wrapped = if (recipientKeys.first) {
-                    MeshCrypto.wrapVersioned(
-                        text, recipDer, recipKem, ident.priv, ident.pubDer, kemVersion,
-                        useChaCha = usesChaChaForContact(recip), ttl = 6,
-                        pqPriv = if (pqKeyOf(recip) != null) ident.pqPriv else null,
-                        useGost = gostLayer && synchronized(contacts) { recip in gostContacts }
-                    )
-                } else {
-                    if (kemVersion == 1024) {
-                        say("[!] ML-KEM-1024 requires the contact to support protocol v2", YEL)
-                        return@Thread
-                    }
-                    MeshCrypto.wrap(text, recipDer, recipKem, ident.priv, ident.pubDer, ttl = 6)
-                }
+                val sealed = if (sealMode) MeshCrypto.seal(text) else null
+                val wrapped = wrapDirect(recip, sealed?.body ?: text) ?: return@Thread
                 putRelay(wrapped, relayKey(wrapped))
-                pushItem(ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN))
+                if (sealed != null) {
+                    val sid = b64(sealed.id)
+                    synchronized(sentSeals) {
+                        sentSeals[sid] = SentSeal(sealed.key, recip)
+                        while (sentSeals.size > SEAL_MAP_MAX) {
+                            sentSeals.remove(sentSeals.keys.first())
+                        }
+                    }
+                    pushItem(
+                        ChatItem(
+                            kind = 2, who = label(recip), text = text, tag = GREEN,
+                            sealId = sid, sealState = 1
+                        )
+                    )
+                } else {
+                    pushItem(ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN))
+                }
             } catch (_: Exception) {
                 say("[!] Send failed", YEL)
             } finally {
                 onDone()
             }
         }.start()
+    }
+
+    // Encrypts a direct-message body for one contact. Returns null (after telling the
+    // user why) when the contact's keys are missing or unsupported.
+    private fun wrapDirect(recip: String, body: String): String? {
+        val recipDer = ub(recip)
+        if (recipDer.isEmpty()) {
+            say("[!] Invalid recipient key", YEL)
+            return null
+        }
+        val recipientKeys = synchronized(contacts) {
+            Triple(
+                recip in versionedContacts,
+                kemKeys[recip],
+                kem1024Keys[recip]
+            )
+        }
+        val kemVersion = if (usesKem1024(recip)) 1024 else 768
+        val recipKem = (if (kemVersion == 1024) recipientKeys.third else recipientKeys.second)
+            ?.let { ub(it) }
+        val expectedLen = if (kemVersion == 1024) {
+            MeshCrypto.KEM_1024_PUB_LEN
+        } else {
+            MeshCrypto.KEM_PUB_LEN
+        }
+        if (recipKem == null || recipKem.size != expectedLen) {
+            say("[!] Contact has not sent an ML-KEM key yet (both phones must run the latest version)", YEL)
+            return null
+        }
+        return if (recipientKeys.first) {
+            MeshCrypto.wrapVersioned(
+                body, recipDer, recipKem, ident.priv, ident.pubDer, kemVersion,
+                useChaCha = usesChaChaForContact(recip), ttl = 6,
+                pqPriv = if (pqKeyOf(recip) != null) ident.pqPriv else null,
+                useGost = gostLayer && synchronized(contacts) { recip in gostContacts }
+            )
+        } else {
+            if (kemVersion == 1024) {
+                say("[!] ML-KEM-1024 requires the contact to support protocol v2", YEL)
+                return null
+            }
+            MeshCrypto.wrap(body, recipDer, recipKem, ident.priv, ident.pubDer, ttl = 6)
+        }
+    }
+
+    // ---- Sealed messages (RAM only; keys are never saved) -----------------------------
+    private class SentSeal(val key: ByteArray, val recip: String)
+    private class RecvSeal(val sender: String, val blob: ByteArray)
+    private class PendingOpen(val sender: String, val key: ByteArray)
+
+    private val sentSeals = LinkedHashMap<String, SentSeal>()
+    private val recvSeals = LinkedHashMap<String, RecvSeal>()
+    private val pendingOpens = LinkedHashMap<String, PendingOpen>()
+
+    // The sender releases the key of one sealed message to the recipient's device.
+    // It can be sent again if the first one did not arrive.
+    fun sendUnlock(sealId: String) {
+        Thread {
+            try {
+                val sent = synchronized(sentSeals) { sentSeals[sealId] } ?: run {
+                    say("[!] Unlock code is no longer available (the app was restarted)", YEL)
+                    return@Thread
+                }
+                val wrapped = wrapDirect(sent.recip, MeshCrypto.openBody(ub(sealId), sent.key))
+                    ?: return@Thread
+                putRelay(wrapped, relayKey(wrapped))
+                replaceSealItem(sealId, 2) { it.copy(sealState = 2) }
+                say("[ok] Unlock code sent to ${label(sent.recip)}", GREEN)
+            } catch (_: Exception) {
+                say("[!] Send failed", YEL)
+            }
+        }.start()
+    }
+
+    private fun replaceSealItem(sealId: String, kind: Int, change: (ChatItem) -> ChatItem) {
+        var changed = false
+        synchronized(items) {
+            val i = items.indexOfFirst { it.sealId == sealId && it.kind == kind }
+            if (i >= 0) {
+                items[i] = change(items[i])
+                changed = true
+            }
+        }
+        if (changed) ui?.onItemsChanged()
+    }
+
+    private fun handleSealed(senderKey: String, id: ByteArray, blob: ByteArray) {
+        val sid = b64(id)
+        val pending = synchronized(pendingOpens) { pendingOpens.remove(sid) }
+        synchronized(recvSeals) {
+            if (recvSeals.containsKey(sid)) return
+            recvSeals[sid] = RecvSeal(senderKey, blob)
+            while (recvSeals.size > SEAL_MAP_MAX) recvSeals.remove(recvSeals.keys.first())
+        }
+        val isVer = synchronized(verified) { senderKey in verified }
+        // The unlock code can arrive before the message when relays reorder packets.
+        val early = if (pending != null && pending.sender == senderKey) {
+            MeshCrypto.unseal(id, pending.key, blob)
+        } else {
+            null
+        }
+        if (early != null) {
+            lastMsg = early
+            pushItem(
+                ChatItem(
+                    kind = 1, who = label(senderKey), text = early,
+                    tag = if (isVer) GREEN else YEL, sealId = sid, sealState = 2
+                )
+            )
+        } else {
+            pushItem(
+                ChatItem(
+                    kind = 1, who = label(senderKey), text = b64(blob),
+                    tag = if (isVer) GREEN else YEL, sealId = sid, sealState = 1
+                )
+            )
+        }
+    }
+
+    private fun handleUnlock(senderKey: String, id: ByteArray, key: ByteArray) {
+        val sid = b64(id)
+        val seal = synchronized(recvSeals) { recvSeals[sid] }
+        if (seal == null) {
+            synchronized(pendingOpens) {
+                pendingOpens[sid] = PendingOpen(senderKey, key)
+                while (pendingOpens.size > SEAL_MAP_MAX) {
+                    pendingOpens.remove(pendingOpens.keys.first())
+                }
+            }
+            return
+        }
+        // Only the person who sent the sealed message can open it.
+        if (seal.sender != senderKey) return
+        val plain = MeshCrypto.unseal(id, key, seal.blob) ?: return
+        lastMsg = plain
+        replaceSealItem(sid, 1) { it.copy(text = plain, sealState = 2) }
     }
 
     // Dedupe key for direct packets: everything except the TTL. A forged packet that
@@ -2040,8 +2234,16 @@ class Core private constructor(private val appCtx: Context) {
                     }
                     if (!firstSeenIn(seenDirect, rk, DIRECT_SEEN_MAX)) return
 
-                    lastMsg = opened.text
                     val senderKey = b64(opened.senderDer)
+                    MeshCrypto.parseSeal(opened.text)?.let { (id, blob) ->
+                        handleSealed(senderKey, id, blob)
+                        return
+                    }
+                    MeshCrypto.parseOpen(opened.text)?.let { (id, key) ->
+                        handleUnlock(senderKey, id, key)
+                        return
+                    }
+                    lastMsg = opened.text
                     val isVer = synchronized(verified) { senderKey in verified }
                     pushItem(
                         ChatItem(
@@ -2373,6 +2575,7 @@ class Core private constructor(private val appCtx: Context) {
         private const val MAX_CONNS = 3
         private const val EXCHANGE_TIMEOUT_MS = 60_000L
         private const val MAX_LINE_CHARS = 16 * 1024
+        private const val SEAL_MAP_MAX = 256
         private const val MAX_FRAMES = 1000
         private const val DIRECT_SEEN_MAX = 2048
 
