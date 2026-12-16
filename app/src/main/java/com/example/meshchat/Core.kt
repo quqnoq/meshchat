@@ -1929,7 +1929,7 @@ class Core private constructor(private val appCtx: Context) {
                     pushItem(
                         ChatItem(
                             kind = 2, who = label(recip), text = text, tag = GREEN,
-                            sealId = sid, sealState = 1
+                            sealId = sid, sealState = 1, code = b64(sealed.blob)
                         )
                     )
                 } else {
