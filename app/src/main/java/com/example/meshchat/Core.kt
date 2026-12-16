@@ -1954,31 +1954,79 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    @Volatile
+    private var meshGen = 0
+
+    @Volatile
+    private var serverSock: android.bluetooth.BluetoothServerSocket? = null
+
+    // A thread belongs to one start. After stop and start again, old threads see a new
+    // generation and exit, so they never pile up next to the new ones.
+    private fun meshActive(gen: Int) = !stopRequested && gen == meshGen
+
+    private fun sleepOk(ms: Long): Boolean = try {
+        Thread.sleep(ms)
+        true
+    } catch (_: InterruptedException) {
+        false
+    }
+
+    // Headphones, keyboards, watches and similar cannot run MeshChat. Trying them only
+    // wastes about 10 seconds per round. Devices added by PIN are always tried.
+    private fun canRunMesh(dev: BluetoothDevice, byPin: Boolean): Boolean {
+        if (byPin) return true
+        val major: Int = try {
+            dev.bluetoothClass?.majorDeviceClass
+        } catch (_: Exception) {
+            null
+        } ?: return true
+        return when (major) {
+            BluetoothClass.Device.Major.AUDIO_VIDEO,
+            BluetoothClass.Device.Major.PERIPHERAL,
+            BluetoothClass.Device.Major.IMAGING,
+            BluetoothClass.Device.Major.WEARABLE,
+            BluetoothClass.Device.Major.TOY,
+            BluetoothClass.Device.Major.HEALTH -> false
+            else -> true
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun startMesh() {
+        val gen: Int
         synchronized(lockObj) {
             if (meshRunning) return
             meshRunning = true
             stopRequested = false
+            gen = ++meshGen
         }
         val adapter = bt ?: run {
             synchronized(lockObj) { meshRunning = false }
             return
         }
         if (!adapter.isEnabled) {
-            say("[!] Bluetooth is off", YEL)
-            synchronized(lockObj) { meshRunning = false }
-            return
+            say("[!] Bluetooth is off. Will connect once it is on", YEL)
+        } else {
+            say("[..] Mesh RFCOMM active", DIM)
         }
 
-        say("[..] Mesh RFCOMM active", DIM)
-
+        // Server: waits for incoming connections. It listens again after any failure
+        // (Bluetooth turned off and on, missing permission granted later).
         Thread {
-            try {
-                val server = adapter.listenUsingInsecureRfcommWithServiceRecord("meshchat", APP_UUID)
-                while (!stopRequested) {
-                    try {
-                        val sock = server.accept()
+            var warned = false
+            while (meshActive(gen)) {
+                if (!adapter.isEnabled) {
+                    if (!sleepOk(2000L)) break
+                    continue
+                }
+                var server: android.bluetooth.BluetoothServerSocket? = null
+                try {
+                    val srv = adapter.listenUsingInsecureRfcommWithServiceRecord("meshchat", APP_UUID)
+                    server = srv
+                    serverSock = srv
+                    warned = false
+                    while (meshActive(gen)) {
+                        val sock = srv.accept()
                         if (!connSlots.tryAcquire()) {
                             try { sock.close() } catch (_: Exception) {}
                             continue
@@ -1992,44 +2040,68 @@ class Core private constructor(private val appCtx: Context) {
                                 connSlots.release()
                             }
                         }.start()
-                    } catch (_: Exception) {
-                        if (stopRequested) break
                     }
+                } catch (_: Exception) {
+                    if (!meshActive(gen)) break
+                    if (!warned) {
+                        warned = true
+                        say("[!] Bluetooth server socket failed, retrying", YEL)
+                    }
+                } finally {
+                    try { server?.close() } catch (_: Exception) {}
+                    if (serverSock === server) serverSock = null
                 }
-                try { server.close() } catch (_: Exception) {}
-            } catch (_: Exception) {
-                say("[!] Bluetooth server socket failed", YEL)
-            } finally {
-                synchronized(lockObj) { meshRunning = false }
+                if (meshActive(gen) && !sleepOk(1500L)) break
             }
         }.start()
 
+        // Client: connects to paired devices and to devices added by PIN. A device that
+        // does not answer is retried later with a growing pause, so it cannot slow
+        // down the others.
         Thread {
-            while (!stopRequested) {
-                val bonded = try {
+            val fails = HashMap<String, Int>()
+            val nextTry = HashMap<String, Long>()
+            while (meshActive(gen)) {
+                if (!adapter.isEnabled) {
+                    if (!sleepOk(2000L)) break
+                    continue
+                }
+                val pinSet = pinPeers()
+                val devices = try {
                     val paired = adapter.bondedDevices?.toList().orEmpty()
-                    val byPin = pinPeers()
+                    val byPin = pinSet
                         .filter { a -> paired.none { it.address == a } }
                         .map { adapter.getRemoteDevice(it) }
                     paired + byPin
                 } catch (_: Exception) {
                     emptyList()
                 }
-                for (dev in bonded) {
-                    if (stopRequested || pinSearching) break
+                for (dev in devices) {
+                    if (!meshActive(gen) || pinSearching) break
+                    if (!canRunMesh(dev, dev.address in pinSet)) continue
+                    val now = System.currentTimeMillis()
+                    if (now < (nextTry[dev.address] ?: 0L)) continue
+                    var sock: BluetoothSocket? = null
+                    var connected = false
                     try {
-                        adapter.cancelDiscovery()
-                        val sock: BluetoothSocket = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
+                        try { adapter.cancelDiscovery() } catch (_: Exception) {}
+                        sock = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
                         sock.connect()
+                        connected = true
+                        fails.remove(dev.address)
+                        nextTry.remove(dev.address)
                         exchange(sock, isClient = true)
                     } catch (_: Exception) {
+                        try { sock?.close() } catch (_: Exception) {}
+                        if (!connected) {
+                            val n = (fails[dev.address] ?: 0) + 1
+                            fails[dev.address] = n
+                            nextTry[dev.address] =
+                                System.currentTimeMillis() + minOf(4000L * n, 30_000L)
+                        }
                     }
                 }
-                try {
-                    Thread.sleep(8000L)
-                } catch (_: InterruptedException) {
-                    break
-                }
+                if (!sleepOk(4000L)) break
             }
         }.start()
     }
@@ -2039,6 +2111,9 @@ class Core private constructor(private val appCtx: Context) {
         synchronized(lockObj) {
             meshRunning = false
         }
+        // accept() only returns when the socket is closed.
+        try { serverSock?.close() } catch (_: Exception) {}
+        serverSock = null
     }
 
     // Reads one line with a hard length limit (BufferedReader.readLine has none).

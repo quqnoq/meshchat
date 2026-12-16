@@ -67,6 +67,10 @@ class MainActivity : Activity(), UiHook {
     lateinit var spin: Spinner
     lateinit var groupBadge: TextView
     lateinit var scroll: ScrollView
+    lateinit var listScroll: ScrollView
+    lateinit var listBox: LinearLayout
+    lateinit var backTv: TextView
+    var inList = true
     lateinit var chatBox: LinearLayout
     lateinit var inputBar: LinearLayout
     lateinit var msg: EditText
@@ -498,6 +502,8 @@ class MainActivity : Activity(), UiHook {
         val t = theme()
         rootView.setBackgroundColor(t.bgc)
         scroll.setBackgroundColor(t.bgc)
+        listScroll.setBackgroundColor(t.bgc)
+        backTv.setTextColor(t.hdt)
         headerBar.setBackgroundColor(t.hd)
         targetBar.setBackgroundColor(t.hd)
         logoIv.background = ovalBg(t.acc)
@@ -808,6 +814,20 @@ class MainActivity : Activity(), UiHook {
             setPadding(dp(12), dp(8), dp(4), dp(8))
         }
 
+        backTv = TextView(this).apply {
+            text = "‹"
+            textSize = 28f
+            gravity = Gravity.CENTER
+            setPadding(dp(4), 0, dp(10), dp(4))
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { showList() }
+        }
+        headerBar.addView(backTv, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+
         avatarTv = TextView(this).apply {
             text = "M"
             textSize = 16f
@@ -888,6 +908,13 @@ class MainActivity : Activity(), UiHook {
         }
         root.addView(statusTv)
 
+        listBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        listScroll = ScrollView(this).apply { addView(listBox) }
+        root.addView(listScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
         targetBar = FrameLayout(this).apply { setPadding(dp(12), dp(2), dp(12), dp(2)) }
         spin = Spinner(this)
         groupBadge = TextView(this).apply {
@@ -955,6 +982,109 @@ class MainActivity : Activity(), UiHook {
 
         setContentView(root)
         switchModeView()
+        applyScreenMode()
+    }
+
+    // ---------- contact list (first screen) ----------
+
+    // Shows either the contact list or one chat room. The app opens on the list.
+    fun applyScreenMode() {
+        val chat = !inList
+        listScroll.visibility = if (chat) View.GONE else View.VISIBLE
+        targetBar.visibility = if (chat) View.VISIBLE else View.GONE
+        scroll.visibility = if (chat) View.VISIBLE else View.GONE
+        inputBar.visibility = if (chat) View.VISIBLE else View.GONE
+        backTv.visibility = if (chat) View.VISIBLE else View.GONE
+        avatarTv.visibility = if (chat) View.GONE else View.VISIBLE
+        if (chat) scrollToBottom()
+    }
+
+    fun showList() {
+        inList = true
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        imm.hideSoftInputFromWindow(msg.windowToken, 0)
+        refreshList()
+        applyScreenMode()
+    }
+
+    private fun openChat(key: String?) {
+        if (key == null) {
+            core.updateGroupMode(true)
+        } else {
+            core.updateGroupMode(false)
+            val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
+            val i = keys.indexOf(key)
+            if (i >= 0) spin.setSelection(i)
+        }
+        inList = false
+        applyTexts()
+        switchModeView()
+        applyScreenMode()
+    }
+
+    private fun listRow(title: String, subtitle: String, onClick: () -> Unit): View {
+        val t = theme()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = roundBg(t.bar, 10, 10, 10, 10)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+        row.addView(TextView(this).apply {
+            text = title
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(t.hdt)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        if (subtitle.isNotEmpty()) {
+            row.addView(TextView(this).apply {
+                text = subtitle
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                setTextColor(t.sub)
+                maxLines = 1
+            })
+        }
+        row.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) }
+        return row
+    }
+
+    fun refreshList() {
+        if (!::listBox.isInitialized) return
+        val l = core.lang
+        listBox.removeAllViews()
+        val groupSub = I18n.groupSummary(l, core.groupName, core.groupPass.isNotEmpty())
+        listBox.addView(listRow(I18n.modeGroup(l), groupSub) { openChat(null) })
+        val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
+        for (k in keys) {
+            val code = try { pinOf(ub(k)) } catch (_: Exception) { "" }
+            listBox.addView(listRow(core.label(k), code) { openChat(k) })
+        }
+        if (keys.isEmpty()) {
+            listBox.addView(TextView(this).apply {
+                text = "Belum ada kontak. Pastikan HP teman sudah dipasangkan (pair) di Bluetooth dan MeshChat terbuka, atau tambah lewat PIN."
+                textSize = 13f
+                setTextColor(theme().sub)
+                setPadding(dp(6), dp(10), dp(6), dp(10))
+            })
+        }
+        listBox.addView(listRow("+ PIN", "") { pinDialog() })
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (!inList && !locked) {
+            showList()
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
     }
 
     fun switchModeView() {
@@ -1406,6 +1536,7 @@ class MainActivity : Activity(), UiHook {
         if (p in names.indices) {
             spin.setSelection(p)
         }
+        refreshList()
     }
 
     fun selectedKey(): String? {
