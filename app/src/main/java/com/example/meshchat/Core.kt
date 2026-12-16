@@ -1894,23 +1894,22 @@ class Core private constructor(private val appCtx: Context) {
                 if (groupMode) {
                     val room = groupName
                     val pass = groupPass
-                    val body = if (pass.isNotEmpty()) {
-                        val isDouble = groupDoubleEncryption
-                        (if (isDouble) "E6:" else "E5:") +
-                            MeshCrypto.groupSealArgon2(room, pass, text, isDouble, gostLayer)
-                    } else {
-                        "P:" + b64(payload)
-                    }
-                    val ts = System.currentTimeMillis()
-                    val sig = MeshCrypto.signGroup(ident.priv, ident.pubDer, room, body, ts)
-                    val pqSig = PqSign.sign(
-                        ident.pqPriv, MeshCrypto.grpSigInput(ident.pubDer, room, body, ts)
-                    )
-                    val frame = "GRP|${b64(ident.pubDer)}|$room|$ts|$body|${b64(sig)}|${b64(pqSig)}"
-                    putRelay(frame)
-                    firstSeenGroup(frame)
+                    // Sealing needs an encrypted room: the unlock code travels inside it.
+                    val sealed = if (sealMode && pass.isNotEmpty()) MeshCrypto.seal(text) else null
+                    sendGroupBody(room, pass, sealed?.body ?: text)
                     val who = if (pass.isNotEmpty()) "$room 🔒" else room
-                    pushItem(ChatItem(kind = 2, who = who, text = text, tag = GREEN))
+                    if (sealed != null) {
+                        val sid = b64(sealed.id)
+                        rememberSentSeal(sid, SentSeal(sealed.key, "", room))
+                        pushItem(
+                            ChatItem(
+                                kind = 2, who = who, text = text, tag = GREEN,
+                                sealId = sid, sealState = 1, code = b64(sealed.blob)
+                            )
+                        )
+                    } else {
+                        pushItem(ChatItem(kind = 2, who = who, text = text, tag = GREEN))
+                    }
                     return@Thread
                 }
 
@@ -1920,12 +1919,7 @@ class Core private constructor(private val appCtx: Context) {
                 putRelay(wrapped, relayKey(wrapped))
                 if (sealed != null) {
                     val sid = b64(sealed.id)
-                    synchronized(sentSeals) {
-                        sentSeals[sid] = SentSeal(sealed.key, recip)
-                        while (sentSeals.size > SEAL_MAP_MAX) {
-                            sentSeals.remove(sentSeals.keys.first())
-                        }
-                    }
+                    rememberSentSeal(sid, SentSeal(sealed.key, recip))
                     pushItem(
                         ChatItem(
                             kind = 2, who = label(recip), text = text, tag = GREEN,
@@ -1987,13 +1981,43 @@ class Core private constructor(private val appCtx: Context) {
     }
 
     // ---- Sealed messages (RAM only; keys are never saved) -----------------------------
-    private class SentSeal(val key: ByteArray, val recip: String)
+    // recip is the contact for a direct message; room is set (and recip empty) for a group.
+    private class SentSeal(val key: ByteArray, val recip: String, val room: String? = null)
     private class RecvSeal(val sender: String, val blob: ByteArray)
     private class PendingOpen(val sender: String, val key: ByteArray)
 
     private val sentSeals = LinkedHashMap<String, SentSeal>()
     private val recvSeals = LinkedHashMap<String, RecvSeal>()
     private val pendingOpens = LinkedHashMap<String, PendingOpen>()
+
+    private fun rememberSentSeal(sid: String, seal: SentSeal) {
+        synchronized(sentSeals) {
+            sentSeals[sid] = seal
+            while (sentSeals.size > SEAL_MAP_MAX) {
+                sentSeals.remove(sentSeals.keys.first())
+            }
+        }
+    }
+
+    // Builds, signs and queues one group frame. The room is encrypted when it has a
+    // passphrase; otherwise the text goes out as plain text (the app warns about that).
+    private fun sendGroupBody(room: String, pass: String, text: String) {
+        val body = if (pass.isNotEmpty()) {
+            val isDouble = groupDoubleEncryption
+            (if (isDouble) "E6:" else "E5:") +
+                MeshCrypto.groupSealArgon2(room, pass, text, isDouble, gostLayer)
+        } else {
+            "P:" + b64(text.toByteArray(Charsets.UTF_8))
+        }
+        val ts = System.currentTimeMillis()
+        val sig = MeshCrypto.signGroup(ident.priv, ident.pubDer, room, body, ts)
+        val pqSig = PqSign.sign(
+            ident.pqPriv, MeshCrypto.grpSigInput(ident.pubDer, room, body, ts)
+        )
+        val frame = "GRP|${b64(ident.pubDer)}|$room|$ts|$body|${b64(sig)}|${b64(pqSig)}"
+        putRelay(frame)
+        firstSeenGroup(frame)
+    }
 
     // The sender releases the key of one sealed message to the recipient's device.
     // It can be sent again if the first one did not arrive.
@@ -2004,8 +2028,19 @@ class Core private constructor(private val appCtx: Context) {
                     say("[!] Unlock code is no longer available (the app was restarted)", YEL)
                     return@Thread
                 }
-                val wrapped = wrapDirect(sent.recip, MeshCrypto.openBody(ub(sealId), sent.key))
-                    ?: return@Thread
+                val openBody = MeshCrypto.openBody(ub(sealId), sent.key)
+                if (sent.room != null) {
+                    // Group: the code goes into the room, so everyone in it can open the message.
+                    if (!groupMode || groupName != sent.room || groupPass.isEmpty()) {
+                        say("[!] Join room ${sent.room} again to send the unlock code", YEL)
+                        return@Thread
+                    }
+                    sendGroupBody(sent.room, groupPass, openBody)
+                    replaceSealItem(sealId, 2) { it.copy(sealState = 2) }
+                    say("[ok] Unlock code sent to room ${sent.room}", GREEN)
+                    return@Thread
+                }
+                val wrapped = wrapDirect(sent.recip, openBody) ?: return@Thread
                 putRelay(wrapped, relayKey(wrapped))
                 replaceSealItem(sealId, 2) { it.copy(sealState = 2) }
                 say("[ok] Unlock code sent to ${label(sent.recip)}", GREEN)
@@ -2027,7 +2062,7 @@ class Core private constructor(private val appCtx: Context) {
         if (changed) ui?.onItemsChanged()
     }
 
-    private fun handleSealed(senderKey: String, id: ByteArray, blob: ByteArray) {
+    private fun handleSealed(senderKey: String, id: ByteArray, blob: ByteArray, who: String? = null) {
         val sid = b64(id)
         val pending = synchronized(pendingOpens) { pendingOpens.remove(sid) }
         synchronized(recvSeals) {
@@ -2046,14 +2081,14 @@ class Core private constructor(private val appCtx: Context) {
             lastMsg = early
             pushItem(
                 ChatItem(
-                    kind = 1, who = label(senderKey), text = early,
+                    kind = 1, who = who ?: label(senderKey), text = early,
                     tag = if (isVer) GREEN else YEL, sealId = sid, sealState = 2
                 )
             )
         } else {
             pushItem(
                 ChatItem(
-                    kind = 1, who = label(senderKey), text = b64(blob),
+                    kind = 1, who = who ?: label(senderKey), text = b64(blob),
                     tag = if (isVer) GREEN else YEL, sealId = sid, sealState = 1
                 )
             )
@@ -2155,12 +2190,24 @@ class Core private constructor(private val appCtx: Context) {
             return
         }
 
-        if (msgText.isEmpty() || msgText.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return
+        // A sealed message is longer than its text: the limit applies to the text inside.
+        val limit = if (msgText.startsWith(MeshCrypto.SEAL_PREFIX)) MAX_SEALED_BODY else MAX_BYTES
+        if (msgText.isEmpty() || msgText.toByteArray(Charsets.UTF_8).size > limit) return
         if (!firstSeenGroup(line)) return
+
+        val whoLabel = "${cleanName(room).ifEmpty { room }} • ${fpShort(senderKey)}"
+        MeshCrypto.parseSeal(msgText)?.let { (id, blob) ->
+            // Only an encrypted room can carry sealed messages.
+            if (pass.isNotEmpty()) handleSealed(senderKey, id, blob, whoLabel)
+            return
+        }
+        MeshCrypto.parseOpen(msgText)?.let { (id, key) ->
+            if (pass.isNotEmpty()) handleUnlock(senderKey, id, key)
+            return
+        }
 
         lastMsg = msgText
         val isVer = synchronized(verified) { senderKey in verified }
-        val whoLabel = "${cleanName(room).ifEmpty { room }} • ${fpShort(senderKey)}"
         pushItem(
             ChatItem(
                 kind = 1,
@@ -2579,6 +2626,8 @@ class Core private constructor(private val appCtx: Context) {
         private const val EXCHANGE_TIMEOUT_MS = 60_000L
         private const val MAX_LINE_CHARS = 16 * 1024
         private const val SEAL_MAP_MAX = 256
+        // 4000 bytes of text, padded and encrypted, as a sealed body.
+        private const val MAX_SEALED_BODY = 8000
         private const val MAX_FRAMES = 1000
         private const val DIRECT_SEEN_MAX = 2048
 
