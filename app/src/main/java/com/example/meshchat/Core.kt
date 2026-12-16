@@ -1595,7 +1595,38 @@ class Core private constructor(private val appCtx: Context) {
         prefs.edit().putStringSet("pin_peers", HashSet(pinPeers() + address)).apply()
     }
 
+    // connect() has no timeout of its own and can hang about 10 seconds on a phone that
+    // does not run MeshChat. A watchdog closes the socket after timeoutMs.
+    @SuppressLint("MissingPermission")
+    private fun connectTimed(dev: BluetoothDevice, timeoutMs: Long): BluetoothSocket {
+        val sock = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
+        val connected = java.util.concurrent.atomic.AtomicBoolean(false)
+        val watchdog = Thread {
+            try {
+                Thread.sleep(timeoutMs)
+                if (!connected.get()) {
+                    try { sock.close() } catch (_: Exception) {}
+                }
+            } catch (_: InterruptedException) {
+            }
+        }
+        watchdog.isDaemon = true
+        watchdog.start()
+        try {
+            sock.connect()
+            connected.set(true)
+        } catch (e: Exception) {
+            try { sock.close() } catch (_: Exception) {}
+            throw e
+        } finally {
+            watchdog.interrupt()
+        }
+        return sock
+    }
+
     // Scans nearby devices and connects to each one until a peer proves it owns the PIN.
+    // The friend's phone must be visible ("terlihat") and have MeshChat open. Two rounds
+    // are tried, because a phone often becomes visible a few seconds late.
     @SuppressLint("MissingPermission")
     private fun connectByPin(want: String) {
         val adapter = bt ?: return
@@ -1619,72 +1650,77 @@ class Core private constructor(private val appCtx: Context) {
             }
             pinSearching = true
         }
-        val found = LinkedHashMap<String, BluetoothDevice>()
-        val done = CountDownLatch(1)
-        var started = false
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context?, i: Intent?) {
-                if (i?.action == BluetoothAdapter.ACTION_DISCOVERY_STARTED) {
-                    started = true
-                    return
-                }
-                if (i?.action == BluetoothAdapter.ACTION_DISCOVERY_FINISHED) {
-                    if (started) done.countDown()
-                    return
-                }
-                @Suppress("DEPRECATION")
-                val dev = i?.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
-                synchronized(found) { found[dev.address] = dev }
-            }
-        }
+        // Devices that answered but belong to someone else are not tried again.
+        val wrongPeer = HashSet<String>()
         try {
-            val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
-            filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED)
-            filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
-            if (Build.VERSION.SDK_INT >= 33) {
-                appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-            } else {
-                appCtx.registerReceiver(receiver, filter)
-            }
-            try {
-                say("[..] Mencari HP teman (sekitar 1 menit)...", DIM)
-                adapter.cancelDiscovery()
-                if (!adapter.startDiscovery()) {
-                    say("[!] Pencarian gagal. Cek izin dan Lokasi", YEL)
-                    return
-                }
-                done.await(15, TimeUnit.SECONDS)
-                adapter.cancelDiscovery()
-            } finally {
-                appCtx.unregisterReceiver(receiver)
-            }
-            // Phones first; already paired devices are tried too.
-            val devices = (synchronized(found) { found.values.toList() } +
-                adapter.bondedDevices?.toList().orEmpty())
-                .distinctBy { it.address }
-                .sortedBy {
-                    if (it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.PHONE) 0 else 1
-                }
-            for ((n, dev) in devices.withIndex()) {
-                say("[..] Mencoba HP ${n + 1} dari ${devices.size}...", DIM)
-                val peer = try {
-                    val sock = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
-                    try {
-                        sock.connect()
-                    } catch (e: Exception) {
-                        sock.close()
-                        throw e
+            for (round in 1..2) {
+                val found = LinkedHashMap<String, BluetoothDevice>()
+                val done = CountDownLatch(1)
+                var started = false
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(c: Context?, i: Intent?) {
+                        if (i?.action == BluetoothAdapter.ACTION_DISCOVERY_STARTED) {
+                            started = true
+                            return
+                        }
+                        if (i?.action == BluetoothAdapter.ACTION_DISCOVERY_FINISHED) {
+                            if (started) done.countDown()
+                            return
+                        }
+                        @Suppress("DEPRECATION")
+                        val dev = i?.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                            ?: return
+                        synchronized(found) { found[dev.address] = dev }
                     }
-                    exchange(sock, isClient = true)
-                } catch (_: Exception) {
-                    null
-                } ?: continue
-                // Only the peer's own key counts, never a forwarded contact.
-                if (cleanPin(pinOf(ub(peer))) == want && synchronized(contacts) { peer in contacts }) {
-                    rememberPinPeer(dev.address)
-                    setVerified(peer, true)
-                    say("[ok] Tersambung: ${label(peer)}", GREEN)
-                    return
+                }
+                val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
+                filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED)
+                filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+                if (Build.VERSION.SDK_INT >= 33) {
+                    appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+                } else {
+                    appCtx.registerReceiver(receiver, filter)
+                }
+                try {
+                    say(
+                        if (round == 1) "[..] Mencari HP teman (HP teman harus terlihat)..."
+                        else "[..] Mencari lagi...",
+                        DIM
+                    )
+                    adapter.cancelDiscovery()
+                    if (!adapter.startDiscovery()) {
+                        say("[!] Pencarian gagal. Cek izin dan Lokasi", YEL)
+                        return
+                    }
+                    done.await(15, TimeUnit.SECONDS)
+                    adapter.cancelDiscovery()
+                } finally {
+                    appCtx.unregisterReceiver(receiver)
+                }
+                // Phones first. Headphones, keyboards and similar are skipped.
+                val devices = (synchronized(found) { found.values.toList() } +
+                    adapter.bondedDevices?.toList().orEmpty())
+                    .distinctBy { it.address }
+                    .filter { it.address !in wrongPeer && canRunMesh(it, false) }
+                    .sortedBy {
+                        if (it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.PHONE) 0 else 1
+                    }
+                for ((n, dev) in devices.withIndex()) {
+                    say("[..] Mencoba HP ${n + 1} dari ${devices.size}...", DIM)
+                    val peer = try {
+                        val sock = connectTimed(dev, 8_000L)
+                        exchange(sock, isClient = true)
+                    } catch (_: Exception) {
+                        null
+                    } ?: continue
+                    // Only the peer's own key counts, never a forwarded contact.
+                    if (cleanPin(pinOf(ub(peer))) == want && synchronized(contacts) { peer in contacts }) {
+                        rememberPinPeer(dev.address)
+                        setVerified(peer, true)
+                        say("[ok] Tersambung: ${label(peer)}", GREEN)
+                        return
+                    }
+                    wrongPeer.add(dev.address)
                 }
             }
             say("[!] PIN tidak ketemu. HP teman harus dekat, MeshChat terbuka, dan 'terlihat'", YEL)
@@ -2085,8 +2121,7 @@ class Core private constructor(private val appCtx: Context) {
                     var connected = false
                     try {
                         try { adapter.cancelDiscovery() } catch (_: Exception) {}
-                        sock = dev.createInsecureRfcommSocketToServiceRecord(APP_UUID)
-                        sock.connect()
+                        sock = connectTimed(dev, 10_000L)
                         connected = true
                         fails.remove(dev.address)
                         nextTry.remove(dev.address)

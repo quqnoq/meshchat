@@ -767,7 +767,15 @@ class MainActivity : Activity(), UiHook {
         }
     }
 
+    // While a PIN search runs, its messages also pop up as a toast, because the
+    // status strip is small and easy to miss. The search ends on "[ok]" or "[!]".
+    private var pinWatch = false
+
     private fun showStatus(item: ChatItem) {
+        if (pinWatch) {
+            android.widget.Toast.makeText(this, item.text, android.widget.Toast.LENGTH_LONG).show()
+            if (!item.text.startsWith("[..]")) pinWatch = false
+        }
         statusTv.text = item.text
         statusTv.setTextColor(if (item.tag == YEL) theme().warn else theme().sub)
         mainHandler.removeCallbacks(restoreSub)
@@ -1333,51 +1341,54 @@ class MainActivity : Activity(), UiHook {
     fun pinDialog() {
         if (locked || isFinishing || isDestroyed) return
         val pin = pinOf(core.ident.pubDer)
+        val t = theme()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(6))
         }
         box.addView(TextView(this).apply {
-            text = "PIN saya: $pin"
-            textSize = 18f
-            typeface = Typeface.MONOSPACE
-            setTextIsSelectable(true)
+            text = "Cara menghubungkan 2 HP (tanpa pair di pengaturan Bluetooth):\n" +
+                "1. Di HP A: tekan TUNJUKKAN KODE SAYA. Biarkan layar terbuka.\n" +
+                "2. Di HP B: tekan SCAN KODE TEMAN, arahkan ke HP A.\n" +
+                "Kedua HP harus dekat, Bluetooth menyala, dan MeshChat terbuka."
+            textSize = 13f
+            setTextColor(t.hdt)
+            setPadding(0, 0, 0, dp(10))
         })
-        val friendInp = EditText(this).apply {
-            hint = "PIN teman (XXXX-XXXX-XXXX)"
-            filters = arrayOf(InputFilter.LengthFilter(20))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-        }
-        box.addView(friendInp)
-        box.addView(ImageView(this).apply {
-            setImageBitmap(qrBitmap(QR_PREFIX + pin, dp(200)))
-            contentDescription = "Kode QR PIN saya"
-        }, 0)
         box.addView(Button(this).apply {
-            text = "SCAN KODE TEMAN"
+            text = "1. TUNJUKKAN KODE SAYA"
+            setOnClickListener {
+                dismissDialog()
+                myCodeDialog()
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "2. SCAN KODE TEMAN"
             setOnClickListener {
                 dismissDialog()
                 startScan()
             }
         })
-        box.addView(Button(this).apply {
-            text = "BUAT HP SAYA TERLIHAT"
-            setOnClickListener {
-                withPinPerms {
-                    startActivity(
-                        Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
-                            .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
-                    )
-                }
-            }
+        box.addView(TextView(this).apply {
+            text = "Atau ketik PIN teman:"
+            textSize = 12f
+            setTextColor(t.sub)
+            setPadding(0, dp(12), 0, 0)
         })
+        val friendInp = EditText(this).apply {
+            hint = "XXXX-XXXX-XXXX"
+            filters = arrayOf(InputFilter.LengthFilter(20))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        }
+        box.addView(friendInp)
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle("PIN")
+            .setCustomTitle(dialogTitle("Hubungkan teman"))
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("TAMBAH") { _, _ ->
                 val command = "/add ${friendInp.text}"
+                pinWatch = true
                 withPinPerms { core.send(command, null) {} }
             }
             .setNeutralButton("SALIN PIN") { _, _ ->
@@ -1386,6 +1397,61 @@ class MainActivity : Activity(), UiHook {
             }
             .setNegativeButton("TUTUP", null)
             .show()
+        styleListDialog(activeDialog)
+    }
+
+    // Shows my QR code and makes this phone visible, so the friend can find it.
+    private fun myCodeDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val pin = pinOf(core.ident.pubDer)
+        val t = theme()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(12), dp(20), dp(6))
+        }
+        box.addView(ImageView(this).apply {
+            setImageBitmap(qrBitmap(QR_PREFIX + pin, dp(220)))
+            contentDescription = "Kode QR PIN saya"
+        })
+        box.addView(TextView(this).apply {
+            text = pin
+            textSize = 18f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            gravity = Gravity.CENTER
+            setTextColor(t.hdt)
+            setPadding(0, dp(8), 0, dp(8))
+        })
+        box.addView(TextView(this).apply {
+            text = "HP ini dibuat terlihat selama 5 menit. Biarkan layar ini terbuka sampai teman selesai scan."
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(t.sub)
+        })
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setCustomTitle(dialogTitle("Kode saya"))
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("TERLIHAT LAGI") { _, _ ->
+                withPinPerms { requestVisible() }
+            }
+            .setNegativeButton("TUTUP", null)
+            .show()
+        styleListDialog(activeDialog)
+        // Make this phone visible right away, so the friend does not have to wait.
+        withPinPerms { requestVisible() }
+    }
+
+    private fun requestVisible() {
+        try {
+            startActivity(
+                Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                    .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
+            )
+        } catch (_: Exception) {
+            core.say("[!] HP tidak bisa dibuat terlihat. Buka pengaturan Bluetooth lalu jadikan terlihat", YEL)
+        }
     }
 
     private fun qrBitmap(text: String, size: Int): Bitmap {
@@ -1412,6 +1478,7 @@ class MainActivity : Activity(), UiHook {
             core.say("[!] Itu bukan kode MeshChat", YEL)
             return
         }
+        pinWatch = true
         withPinPerms { core.send("/add $pin", null) {} }
     }
 
