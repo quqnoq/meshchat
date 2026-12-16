@@ -21,12 +21,19 @@ data class ChatItem(
     val who: String,
     val text: String,
     val ts: Long = System.currentTimeMillis(),
-    val tag: Int = GREEN
+    val tag: Int = GREEN,
+    // Sealed direct messages. sealId is empty for ordinary messages.
+    // Incoming: 1 = locked (text is the random-looking code), 2 = opened.
+    // Outgoing: 1 = unlock code not sent yet, 2 = unlock code sent.
+    val sealId: String = "",
+    val sealState: Int = 0
 )
 
 interface UiHook {
     fun onItem(item: ChatItem)
     fun onContacts()
+    // An existing chat item changed (a sealed message was opened or its state moved).
+    fun onItemsChanged() {}
 }
 
 data class Theme(
