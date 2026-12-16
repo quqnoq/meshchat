@@ -472,7 +472,9 @@ object MeshCrypto {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
         cipher.updateAAD(id)
-        val blob = nonce + cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        // Padded to at least 256 bytes, so every sealed message shows a code of the same
+        // length and the code does not reveal how long the message is.
+        val blob = nonce + cipher.doFinal(Padding.frameText(plain.toByteArray(Charsets.UTF_8)))
         return Sealed(id, key, blob)
     }
 
@@ -511,7 +513,8 @@ object MeshCrypto {
                 GCMParameterSpec(128, blob.copyOfRange(0, 12))
             )
             cipher.updateAAD(id)
-            String(cipher.doFinal(blob.copyOfRange(12, blob.size)), Charsets.UTF_8)
+            val framed = cipher.doFinal(blob.copyOfRange(12, blob.size))
+            Padding.unframeText(framed)?.let { String(it, Charsets.UTF_8) }
         }
     } catch (_: Exception) {
         null
@@ -1926,7 +1929,7 @@ class Core private constructor(private val appCtx: Context) {
                     pushItem(
                         ChatItem(
                             kind = 2, who = label(recip), text = text, tag = GREEN,
-                            sealId = sid, sealState = 1
+                            sealId = sid, sealState = 1, code = b64(sealed.blob)
                         )
                     )
                 } else {
