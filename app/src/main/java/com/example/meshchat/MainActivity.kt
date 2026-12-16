@@ -1151,9 +1151,36 @@ class MainActivity : Activity(), UiHook {
         val pinIndex = menuItems.size
         menuItems.add("PIN")
 
+        // One color per group of settings, so the list is easy to scan.
+        val t = theme()
+        val blue = 0xFF4FC3F7.toInt()
+        val purple = 0xFFBA68C8.toInt()
+        val green = 0xFF66BB6A.toInt()
+        val orange = 0xFFFFB74D.toInt()
+        val pink = 0xFFF06292.toInt()
+        val menuColors = menuItems.indices.map { i ->
+            when {
+                i == 0 -> t.acc
+                i == 1 || i == 2 -> blue
+                i == 3 || i == 4 || i == 6 -> purple
+                i == 5 -> green
+                i == pinIndex -> pink
+                i == contactShareIndex || i == jitterIndex -> orange
+                else -> green
+            }
+        }
+
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setItems(menuItems.toTypedArray()) { _, which ->
+            .setCustomTitle(dialogTitle(
+                when (l) {
+                    Lang.ID -> "⚙  Pengaturan"
+                    Lang.RU -> "⚙  Настройки"
+                    Lang.DE -> "⚙  Einstellungen"
+                    else -> "⚙  Settings"
+                }
+            ))
+            .setAdapter(colorMenuAdapter(menuItems, menuColors)) { _, which ->
                 if (which == pinIndex) {
                     pinDialog()
                 } else if (which == gostIndex) {
@@ -1233,6 +1260,74 @@ class MainActivity : Activity(), UiHook {
                 }
             }
             .show()
+        styleListDialog(activeDialog)
+    }
+
+    // ---------- colored dialogs ----------
+
+    private fun dialogTitle(text: String): TextView {
+        val t = theme()
+        return TextView(this).apply {
+            this.text = text
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(t.acc)
+            setPadding(dp(20), dp(16), dp(20), dp(10))
+            setBackgroundColor(t.bar)
+        }
+    }
+
+    // Rows with a colored bar on the left. A trailing "ON" is green and "OFF" is red.
+    private fun colorMenuAdapter(items: List<String>, colors: List<Int>): ArrayAdapter<String> {
+        val t = theme()
+        return object : ArrayAdapter<String>(this@MainActivity, 0, items) {
+            override fun getView(i: Int, v: View?, g: ViewGroup): View {
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(16), dp(12), dp(16), dp(12))
+                }
+                row.addView(
+                    View(this@MainActivity).apply { background = roundBg(colors[i], 4, 4, 4, 4) },
+                    LinearLayout.LayoutParams(dp(4), dp(26)).apply { marginEnd = dp(14) }
+                )
+                val label = items[i]
+                val sp = android.text.SpannableString(label)
+                val on = label.endsWith(": ON")
+                val off = label.endsWith(": OFF")
+                if (on || off) {
+                    val start = label.lastIndexOf(':') + 2
+                    sp.setSpan(
+                        android.text.style.ForegroundColorSpan(
+                            if (on) 0xFF66BB6A.toInt() else 0xFFEF5350.toInt()
+                        ),
+                        start, label.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                    sp.setSpan(
+                        android.text.style.StyleSpan(Typeface.BOLD),
+                        start, label.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+                row.addView(TextView(this@MainActivity).apply {
+                    text = sp
+                    textSize = 15f
+                    setTextColor(t.hdt)
+                })
+                return row
+            }
+        }
+    }
+
+    // Dialog background and dividers follow the selected theme.
+    private fun styleListDialog(d: AlertDialog?) {
+        d ?: return
+        val t = theme()
+        d.window?.setBackgroundDrawable(roundBg(t.bar, 16, 16, 16, 16))
+        d.listView?.apply {
+            setBackgroundColor(t.bar)
+            divider = android.graphics.drawable.ColorDrawable(mixColor(t.bar, t.sub, 0.25f))
+            dividerHeight = 1
+        }
     }
 
     fun pinDialog() {
@@ -1422,15 +1517,17 @@ class MainActivity : Activity(), UiHook {
 
     fun themeDialog() {
         if (locked || isFinishing || isDestroyed) return
-        val names = THEMES.map { it.name }.toTypedArray()
+        val names = THEMES.map { it.name }
+        val colors = THEMES.map { it.acc }
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle(I18n.menuTheme(core.lang))
-            .setItems(names) { _, i ->
+            .setCustomTitle(dialogTitle(I18n.menuTheme(core.lang)))
+            .setAdapter(colorMenuAdapter(names, colors)) { _, i ->
                 core.setTheme(i)
                 applyTheme()
             }
             .show()
+        styleListDialog(activeDialog)
     }
 
     fun langDialog() {
