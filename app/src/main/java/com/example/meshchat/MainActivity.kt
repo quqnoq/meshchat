@@ -802,7 +802,7 @@ class MainActivity : Activity(), UiHook {
         ).apply { gravity = if (out) Gravity.END else Gravity.START }
         col.addView(
             TextView(this).apply {
-                text = formatStamp(item.ts) + (if (!out) "" else if (item.pending) " …" else " ✓")
+                text = formatStamp(item.ts) + (if (!out) "" else if (item.pending) " …" else if (item.acked) " ✓✓" else " ✓")
                 textSize = 11f
                 setTextColor(t.tm)
                 setPadding(dp(4), dp(3), dp(4), 0)
@@ -1222,6 +1222,12 @@ class MainActivity : Activity(), UiHook {
         val soundIndex = menuItems.size
         menuItems.add("Nada dering: ${if (core.soundOn) "ON" else "OFF"}")
 
+        val ackIndex = menuItems.size
+        menuItems.add(
+            (if (l == Lang.ID) "Tanda diterima (✓✓): " else "Delivery confirmation (✓✓): ") +
+                (if (core.ackOn) "ON" else "OFF")
+        )
+
         val sealIndex = menuItems.size
         menuItems.add(
             (if (l == Lang.ID) "Pesan terkunci (kode buka dari pengirim): " else "Sealed messages (unlock code from sender): ") +
@@ -1269,6 +1275,12 @@ class MainActivity : Activity(), UiHook {
                     core.say(
                         if (core.sealMode) "[ok] Sealed messages enabled"
                         else "[ok] Sealed messages disabled",
+                        GREEN
+                    )
+                } else if (which == ackIndex) {
+                    core.updateAck(!core.ackOn)
+                    core.say(
+                        if (core.ackOn) "[ok] Delivery confirmation on" else "[ok] Delivery confirmation off",
                         GREEN
                     )
                 } else if (which == soundIndex) {
