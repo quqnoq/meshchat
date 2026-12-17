@@ -119,9 +119,14 @@ shows a warning.
   an app restart: only the SHA-256 of each packet and the hour it was seen are
   stored, for 13 hours. Clearing the app's data clears it, and a packet captured
   within the window can still be replayed once to a phone that never saw it.
-- **TTL is not authenticated.** A relay can raise or lower it.
-- **Packet IDs are 32-bit, random and unauthenticated.** A node can reuse
-  an ID to make others discard a real packet.
+- **TTL is not authenticated.** It changes at every hop, so it cannot be signed.
+  A relay can lower it (to stop a packet early) but can no longer raise it: a
+  phone never forwards a packet with more than 6 hops left, the most the app
+  ever sends.
+- **Packet IDs.** IDs are 64-bit random values and are inside the signature.
+  Duplicate detection does not use the ID alone but a hash of the whole packet
+  without its TTL, so a node that copies an ID cannot make others drop the real
+  packet.
 - **Flooding.** The relay queue holds 256 entries (oldest dropped first)
   and there is no per-peer rate limit. Every received packet costs a
   decryption attempt.
@@ -155,7 +160,7 @@ shows a warning.
 ## Hardening roadmap
 
 1. Connection limits: per-frame read timeouts and a limit on decryption attempts per peer (the exchange watchdog, line-length limit and per-peer connection rate limit are done).
-2. Authenticate TTL and use longer packet IDs.
+2. A per-hop way to authenticate TTL (the ID is already 64-bit and signed, and TTL can no longer be raised by a relay).
 3. Replay protection that survives restarts (done for the duplicate memory; counters would also stop a first-time replay).
 4. Forward secrecy (for example one-time prekeys or a ratchet).
 5. Stronger group keys (random salt, per-member keys).
