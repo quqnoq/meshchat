@@ -802,7 +802,7 @@ class MainActivity : Activity(), UiHook {
         ).apply { gravity = if (out) Gravity.END else Gravity.START }
         col.addView(
             TextView(this).apply {
-                text = formatStamp(item.ts) + (if (out) " ✓" else "")
+                text = formatStamp(item.ts) + (if (!out) "" else if (item.pending) " …" else " ✓")
                 textSize = 11f
                 setTextColor(t.tm)
                 setPadding(dp(4), dp(3), dp(4), 0)
