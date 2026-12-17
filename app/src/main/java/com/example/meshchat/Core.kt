@@ -2430,6 +2430,11 @@ class Core private constructor(private val appCtx: Context) {
                     warned = false
                     while (meshActive(gen)) {
                         val sock = srv.accept()
+                        val addr = try { sock.remoteDevice.address } catch (_: Exception) { "?" }
+                        if (!allowInbound(addr)) {
+                            try { sock.close() } catch (_: Exception) {}
+                            continue
+                        }
                         if (!connSlots.tryAcquire()) {
                             try { sock.close() } catch (_: Exception) {}
                             continue
@@ -2516,6 +2521,25 @@ class Core private constructor(private val appCtx: Context) {
         // accept() only returns when the socket is closed.
         try { serverSock?.close() } catch (_: Exception) {}
         serverSock = null
+    }
+
+    // Per-peer limit on incoming connections, so one device cannot keep the server busy
+    // and burn battery with decryption attempts. A normal peer connects about every 4
+    // seconds (15 a minute), so the limit leaves plenty of room.
+    private val inboundLog = HashMap<String, java.util.ArrayDeque<Long>>()
+
+    private fun allowInbound(addr: String): Boolean {
+        val now = System.currentTimeMillis()
+        synchronized(inboundLog) {
+            val q = inboundLog.getOrPut(addr) { java.util.ArrayDeque() }
+            while (q.isNotEmpty() && now - q.peekFirst() > INBOUND_WINDOW_MS) q.pollFirst()
+            if (q.size >= MAX_INBOUND_PER_WINDOW) return false
+            q.addLast(now)
+            if (inboundLog.size > 64) {
+                inboundLog.entries.removeAll { it.value.isEmpty() || now - it.value.peekLast() > INBOUND_WINDOW_MS }
+            }
+            return true
+        }
     }
 
     // Reads one line with a hard length limit (BufferedReader.readLine has none).
@@ -2672,6 +2696,8 @@ class Core private constructor(private val appCtx: Context) {
         // Safety limits (see the comments where they are used).
         private const val MAX_CONTACTS = 500
         private const val MAX_CONNS = 3
+        private const val INBOUND_WINDOW_MS = 60_000L
+        private const val MAX_INBOUND_PER_WINDOW = 40
         private const val EXCHANGE_TIMEOUT_MS = 60_000L
         private const val MAX_LINE_CHARS = 16 * 1024
         private const val SEAL_MAP_MAX = 256
