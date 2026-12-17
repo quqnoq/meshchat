@@ -113,9 +113,12 @@ shows a warning.
   to contacts that announced support. It is a custom composition that has not
   been reviewed, and it adds nothing against weak passphrases or stolen keys.
 - **First-contact trust.** Unverified contacts can be impersonated.
-- **Replay.** Duplicate detection uses small in-memory caches (512 and 256
-  entries) that reset when the app restarts. Messages carry no timestamp,
-  so an old captured packet can be shown again.
+- **Replay.** Direct and group messages carry a signed timestamp and are refused
+  outside a 12-hour window (10 minutes into the future). Inside that window the
+  duplicate memory (up to 2048 packet hashes) rejects repeats, and it now survives
+  an app restart: only the SHA-256 of each packet and the hour it was seen are
+  stored, for 13 hours. Clearing the app's data clears it, and a packet captured
+  within the window can still be replayed once to a phone that never saw it.
 - **TTL is not authenticated.** A relay can raise or lower it.
 - **Packet IDs are 32-bit, random and unauthenticated.** A node can reuse
   an ID to make others discard a real packet.
@@ -153,7 +156,7 @@ shows a warning.
 
 1. Connection limits: per-frame read timeouts and a limit on decryption attempts per peer (the exchange watchdog, line-length limit and per-peer connection rate limit are done).
 2. Authenticate TTL and use longer packet IDs.
-3. Replay protection that survives restarts (timestamps or counters).
+3. Replay protection that survives restarts (done for the duplicate memory; counters would also stop a first-time replay).
 4. Forward secrecy (for example one-time prekeys or a ratchet).
 5. Stronger group keys (random salt, per-member keys).
 6. Include the ML-DSA key in the verified fingerprint.
