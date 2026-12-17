@@ -2701,7 +2701,9 @@ class Core private constructor(private val appCtx: Context) {
                         (parts.size == 10 && parts[0] == "D" && parts[1] == "3")
                     ) {
                         val ttlIndex = if (parts.size >= 9) 4 else 1
-                        val ttl = parts[ttlIndex].toIntOrNull() ?: 0
+                        // A relay can write any TTL into a packet it forwards, so never
+                        // pass on more hops than this app itself ever sends.
+                        val ttl = minOf(parts[ttlIndex].toIntOrNull() ?: 0, MAX_RELAY_TTL)
                         if (ttl > 0) {
                             val nextParts = parts.toMutableList()
                             nextParts[ttlIndex] = (ttl - 1).toString()
@@ -2746,6 +2748,7 @@ class Core private constructor(private val appCtx: Context) {
         // Safety limits (see the comments where they are used).
         private const val MAX_CONTACTS = 500
         private const val MAX_CONNS = 3
+        private const val MAX_RELAY_TTL = 6
         private const val INBOUND_WINDOW_MS = 60_000L
         private const val MAX_INBOUND_PER_WINDOW = 40
         private const val EXCHANGE_TIMEOUT_MS = 60_000L
