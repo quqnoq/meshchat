@@ -31,7 +31,12 @@ data class ChatItem(
     val code: String = "",
     // Outgoing message that is still being encrypted. It is shown at once and settles
     // into a normal sent message (or disappears if encryption fails).
-    val pending: Boolean = false
+    val pending: Boolean = false,
+    // Outgoing direct message: wire packet id, recipient key, and whether the recipient's
+    // phone confirmed it (a second check mark).
+    val pktId: String = "",
+    val peer: String = "",
+    val acked: Boolean = false
 )
 
 interface UiHook {

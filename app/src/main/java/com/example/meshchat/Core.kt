@@ -492,6 +492,17 @@ object MeshCrypto {
         return id to blob
     }
 
+    // A delivery confirmation: the receiver's phone sends this back, inside a normal
+    // encrypted and signed direct message, once a message arrived. It carries only the
+    // wire id of the message it confirms.
+    const val ACK_PREFIX = "\u0001ACK1:"
+
+    fun parseAck(text: String): String? {
+        if (!text.startsWith(ACK_PREFIX)) return null
+        val id = text.removePrefix(ACK_PREFIX)
+        return if (ub(id).size == PKT_ID_LEN) id else null
+    }
+
     // Returns (id, key) or null.
     fun parseOpen(text: String): Pair<ByteArray, ByteArray>? {
         if (!text.startsWith(OPEN_PREFIX)) return null
@@ -1104,6 +1115,19 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var soundOn: Boolean = true
 
+    // Contacts whose app announced that it understands delivery confirmations, and my own
+    // switch for sending them. Confirmations are only sent to such contacts, so older
+    // versions never see them as odd text.
+    private val ackContacts = LinkedHashSet<String>()
+
+    @Volatile
+    var ackOn: Boolean = true
+
+    fun updateAck(enabled: Boolean) {
+        ackOn = enabled
+        prefs.edit().putBoolean("ack_on", enabled).apply()
+    }
+
     @Volatile
     var jitterLevel: Int = Jitter.DEFAULT_LEVEL
 
@@ -1144,6 +1168,10 @@ class Core private constructor(private val appCtx: Context) {
         groupDoubleEncryption = prefs.getBoolean("group_double_encryption", true)
         shareContactDirectory = prefs.getBoolean("share_contact_directory", false)
         soundOn = prefs.getBoolean("sound_on", true)
+        ackOn = prefs.getBoolean("ack_on", true)
+        synchronized(ackContacts) {
+            prefs.getStringSet("ack_contacts", emptySet())?.let { ackContacts.addAll(it) }
+        }
         gostLayer = prefs.getBoolean("gost_layer", true)
         sealMode = prefs.getBoolean("seal_mode", true)
         jitterLevel = prefs.getInt("jitter_level", Jitter.DEFAULT_LEVEL)
@@ -1586,6 +1614,7 @@ class Core private constructor(private val appCtx: Context) {
                 pubV2Sigs.remove(victim)
                 pqFrames.remove(victim)
                 gostContacts.remove(victim)
+                ackContacts.remove(victim)
                 versionedContacts.remove(victim)
             }
             val prevName = contacts[cleanKey]
@@ -1735,16 +1764,25 @@ class Core private constructor(private val appCtx: Context) {
     private fun gostCapInput(ecDer: ByteArray): ByteArray =
         "meshchat-cap-gost-v1".toByteArray(Charsets.UTF_8) + ecDer
 
+    // CAP|ecKey|ack|ecdsaSignature
+    private fun ackCapInput(ecDer: ByteArray): ByteArray =
+        "meshchat-cap-ack-v1".toByteArray(Charsets.UTF_8) + ecDer
+
     private fun learnCapability(p: List<String>) {
         val key = p[1]
-        if (p[2] != "gost") return
-        if (synchronized(contacts) { key !in contacts || key in gostContacts }) return
+        val isAck = p[2] == "ack"
+        if (p[2] != "gost" && !isAck) return
+        val set = if (isAck) ackContacts else gostContacts
+        if (synchronized(contacts) { key !in contacts || key in set }) return
         val ecDer = ub(key)
         if (ecDer.isEmpty() || ecDer.size > 200) return
-        if (!MeshCrypto.verifyPubPq(ecDer, gostCapInput(ecDer), ub(p[3]))) return
+        val input = if (isAck) ackCapInput(ecDer) else gostCapInput(ecDer)
+        if (!MeshCrypto.verifyPubPq(ecDer, input, ub(p[3]))) return
         synchronized(contacts) {
-            gostContacts.add(key)
-            prefs.edit().putStringSet("gost_contacts", HashSet(gostContacts)).apply()
+            set.add(key)
+            prefs.edit().putStringSet(
+                if (isAck) "ack_contacts" else "gost_contacts", HashSet(set)
+            ).apply()
         }
     }
 
@@ -1979,7 +2017,7 @@ class Core private constructor(private val appCtx: Context) {
                 // Plain direct messages appear immediately (with a "..." mark) while the
                 // slow encryption runs; sealed ones keep the old order.
                 val pend = if (sealed == null) {
-                    ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN, pending = true)
+                    ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN, pending = true, peer = recip)
                         .also { pushItem(it); finish() }
                 } else null
                 pendingItem = pend
@@ -2000,7 +2038,7 @@ class Core private constructor(private val appCtx: Context) {
                         )
                     )
                 } else if (pend != null) {
-                    settlePending(pend, true)
+                    settlePending(pend, true, wireId(wrapped))
                 }
             } catch (_: Exception) {
                 pendingItem?.let { settlePending(it, false) }
@@ -2012,16 +2050,52 @@ class Core private constructor(private val appCtx: Context) {
     }
 
     // Turns a pending outgoing item into a normal one, or removes it when sending failed.
-    private fun settlePending(p: ChatItem, ok: Boolean) {
+    private fun settlePending(p: ChatItem, ok: Boolean, pktId: String = "") {
         var changed = false
         synchronized(items) {
             val i = items.indexOfFirst { it === p }
             if (i >= 0) {
-                if (ok) items[i] = p.copy(pending = false) else items.removeAt(i)
+                if (ok) items[i] = p.copy(pending = false, pktId = pktId) else items.removeAt(i)
                 changed = true
             }
         }
         if (changed) ui?.onItemsChanged()
+    }
+
+    // The packet id as it appears on the wire (same field the receiver reads).
+    private fun wireId(line: String): String {
+        val p = line.split("|")
+        return if (p.size >= 9 && p[0] == "D") p[3] else p[0]
+    }
+
+    // My message with this wire id reached the contact: show the second check mark. Only
+    // the contact the message was sent to can confirm it (the sender is signed).
+    private fun handleAck(senderKey: String, id: String) {
+        var changed = false
+        synchronized(items) {
+            val i = items.indexOfFirst {
+                it.kind == 2 && it.pktId == id && it.peer == senderKey && !it.acked
+            }
+            if (i >= 0) {
+                items[i] = items[i].copy(acked = true)
+                changed = true
+            }
+        }
+        if (changed) ui?.onItemsChanged()
+    }
+
+    // Tell the sender that a message arrived. Never for confirmations themselves, and
+    // only to contacts that announced they understand them.
+    private fun maybeAck(senderKey: String, id: String) {
+        if (!ackOn || synchronized(contacts) { senderKey !in ackContacts }) return
+        Thread {
+            try {
+                val wrapped = wrapDirect(senderKey, MeshCrypto.ACK_PREFIX + id) ?: return@Thread
+                putRelay(wrapped, relayKey(wrapped))
+                sendKick.release()
+            } catch (_: Exception) {
+            }
+        }.start()
     }
 
     // Encrypts a direct-message body for one contact. Returns null (after telling the
@@ -2380,6 +2454,10 @@ class Core private constructor(private val appCtx: Context) {
                         handleUnlock(senderKey, id, key)
                         return
                     }
+                    MeshCrypto.parseAck(opened.text)?.let { id ->
+                        handleAck(senderKey, id)
+                        return
+                    }
                     lastMsg = opened.text
                     val isVer = synchronized(verified) { senderKey in verified }
                     pushItem(
@@ -2390,6 +2468,7 @@ class Core private constructor(private val appCtx: Context) {
                             tag = if (isVer) GREEN else YEL
                         )
                     )
+                    maybeAck(senderKey, pktId)
                 }
             }
         }
@@ -2651,6 +2730,10 @@ class Core private constructor(private val appCtx: Context) {
 
                 val capSig = MeshCrypto.signPubPq(ident.priv, gostCapInput(ident.pubDer))
                 writer.write("CAP|${b64(ident.pubDer)}|gost|${b64(capSig)}\n")
+                if (ackOn) {
+                    val ackSig = MeshCrypto.signPubPq(ident.priv, ackCapInput(ident.pubDer))
+                    writer.write("CAP|${b64(ident.pubDer)}|ack|${b64(ackSig)}\n")
+                }
 
                 // Forward the contacts we know, with their original signatures.
                 val contactSnap = if (shareContactDirectory) {
