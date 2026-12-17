@@ -1882,6 +1882,16 @@ class Core private constructor(private val appCtx: Context) {
 
     fun send(text: String, targetKey: String?, onDone: () -> Unit) {
         Thread {
+            // onDone frees the input box. It may run early (once the message is on screen),
+            // so make sure it runs only once.
+            var finished = false
+            fun finish() {
+                if (!finished) {
+                    finished = true
+                    onDone()
+                }
+            }
+            var pendingItem: ChatItem? = null
             try {
                 if (handlePinCommand(text)) return@Thread
 
@@ -1897,6 +1907,7 @@ class Core private constructor(private val appCtx: Context) {
                     // Sealing needs an encrypted room: the unlock code travels inside it.
                     val sealed = if (sealMode && pass.isNotEmpty()) MeshCrypto.seal(text) else null
                     sendGroupBody(room, pass, sealed?.body ?: text)
+                    sendKick.release()
                     val who = if (pass.isNotEmpty()) "$room 🔒" else room
                     if (sealed != null) {
                         val sid = b64(sealed.id)
@@ -1915,8 +1926,20 @@ class Core private constructor(private val appCtx: Context) {
 
                 val recip = targetKey ?: return@Thread
                 val sealed = if (sealMode) MeshCrypto.seal(text) else null
-                val wrapped = wrapDirect(recip, sealed?.body ?: text) ?: return@Thread
+                // Plain direct messages appear immediately (with a "..." mark) while the
+                // slow encryption runs; sealed ones keep the old order.
+                val pend = if (sealed == null) {
+                    ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN, pending = true)
+                        .also { pushItem(it); finish() }
+                } else null
+                pendingItem = pend
+                val wrapped = wrapDirect(recip, sealed?.body ?: text)
+                if (wrapped == null) {
+                    if (pend != null) settlePending(pend, false)
+                    return@Thread
+                }
                 putRelay(wrapped, relayKey(wrapped))
+                sendKick.release()
                 if (sealed != null) {
                     val sid = b64(sealed.id)
                     rememberSentSeal(sid, SentSeal(sealed.key, recip))
@@ -1926,15 +1949,29 @@ class Core private constructor(private val appCtx: Context) {
                             sealId = sid, sealState = 1, code = b64(sealed.blob)
                         )
                     )
-                } else {
-                    pushItem(ChatItem(kind = 2, who = label(recip), text = text, tag = GREEN))
+                } else if (pend != null) {
+                    settlePending(pend, true)
                 }
             } catch (_: Exception) {
+                pendingItem?.let { settlePending(it, false) }
                 say("[!] Send failed", YEL)
             } finally {
-                onDone()
+                finish()
             }
         }.start()
+    }
+
+    // Turns a pending outgoing item into a normal one, or removes it when sending failed.
+    private fun settlePending(p: ChatItem, ok: Boolean) {
+        var changed = false
+        synchronized(items) {
+            val i = items.indexOfFirst { it === p }
+            if (i >= 0) {
+                if (ok) items[i] = p.copy(pending = false) else items.removeAt(i)
+                changed = true
+            }
+        }
+        if (changed) ui?.onItemsChanged()
     }
 
     // Encrypts a direct-message body for one contact. Returns null (after telling the
@@ -2318,6 +2355,18 @@ class Core private constructor(private val appCtx: Context) {
     // generation and exit, so they never pile up next to the new ones.
     private fun meshActive(gen: Int) = !stopRequested && gen == meshGen
 
+    // Wakes the client loop as soon as a new message is queued, so it does not wait out
+    // the rest of its pause. Jitter, padding and encryption are unchanged.
+    private val sendKick = java.util.concurrent.Semaphore(0)
+
+    private fun waitKick(ms: Long): Boolean = try {
+        sendKick.tryAcquire(ms, java.util.concurrent.TimeUnit.MILLISECONDS)
+        sendKick.drainPermits()
+        true
+    } catch (_: InterruptedException) {
+        false
+    }
+
     private fun sleepOk(ms: Long): Boolean = try {
         Thread.sleep(ms)
         true
@@ -2454,7 +2503,7 @@ class Core private constructor(private val appCtx: Context) {
                         }
                     }
                 }
-                if (!sleepOk(4000L)) break
+                if (!waitKick(4000L)) break
             }
         }.start()
     }
