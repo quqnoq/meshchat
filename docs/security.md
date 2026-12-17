@@ -122,8 +122,12 @@ shows a warning.
 - **Flooding.** The relay queue holds 256 entries (oldest dropped first)
   and there is no per-peer rate limit. Every received packet costs a
   decryption attempt.
-- **Connection handling.** Peers are served one at a time, there is no read
-  timeout, and a line is size-checked only after it has been read.
+- **Connection handling.** Lines are read with a hard length limit, a watchdog
+  closes any exchange that runs longer than 60 seconds, at most 3 connections
+  run at once, and each peer address may open at most 40 incoming connections a
+  minute. Peers are still served one frame at a time and every received packet
+  still costs one decryption attempt, so a determined flooder in radio range
+  can still waste battery.
 - **Traffic patterns.** A random delay (200 to 600 ms by default, adjustable
   or off in the menu) is added once per connection before queued messages are
   sent. It does not hide that two phones exchange data, how often, or how many
@@ -147,7 +151,7 @@ shows a warning.
 
 ## Hardening roadmap
 
-1. Connection limits: read timeouts, early size checks, per-peer rate limits.
+1. Connection limits: per-frame read timeouts and a limit on decryption attempts per peer (the exchange watchdog, line-length limit and per-peer connection rate limit are done).
 2. Authenticate TTL and use longer packet IDs.
 3. Replay protection that survives restarts (timestamps or counters).
 4. Forward secrecy (for example one-time prekeys or a ratchet).
