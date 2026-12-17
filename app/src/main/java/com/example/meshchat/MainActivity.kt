@@ -705,6 +705,13 @@ class MainActivity : Activity(), UiHook {
 
         val out = item.kind == 2
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // Children of a WRAP_CONTENT column must be WRAP_CONTENT too. addView(child) without
+        // params gives MATCH_PARENT, and LinearLayout then sizes the whole bubble to the
+        // narrowest sibling (the timestamp), so the text wraps one letter per line.
+        fun wrapLp() = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -719,7 +726,7 @@ class MainActivity : Activity(), UiHook {
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(if (item.tag == GREEN) t.acc else t.warn)
                 maxWidth = maxW
-            })
+            }, wrapLp())
         }
 
         // Android sizes the bubble (WRAP_CONTENT) up to maxW,
@@ -769,7 +776,7 @@ class MainActivity : Activity(), UiHook {
                 textSize = 11f
                 setTextColor(t.warn)
                 setPadding(0, dp(4), 0, 0)
-            })
+            }, wrapLp())
         }
         if (out && item.sealState in 1..2) {
             box.addView(TextView(this).apply {
@@ -785,9 +792,9 @@ class MainActivity : Activity(), UiHook {
                 setPadding(0, dp(6), 0, dp(2))
                 isClickable = true
                 setOnClickListener { core.sendUnlock(item.sealId) }
-            })
+            }, wrapLp())
         }
-        col.addView(box)
+        col.addView(box, wrapLp())
 
         val metaLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
