@@ -1027,8 +1027,57 @@ class Core private constructor(private val appCtx: Context) {
             while (set.size > limit) {
                 set.remove(set.first())
             }
-            return true
         }
+        recordSeen(id)
+        return true
+    }
+
+    // The dedupe memory also survives an app restart, so a recorded packet cannot be shown
+    // again just because the app was closed. Only the SHA-256 of a packet and the HOUR it
+    // was seen are kept (never text, sender or exact time), and entries older than the
+    // accepted message age (12 h, plus one hour of margin) are dropped.
+    private val seenPersist = LinkedHashMap<String, Long>()
+    private var seenDirty = false
+
+    private fun recordSeen(id: String) {
+        synchronized(seenPersist) {
+            seenPersist.remove(id)
+            seenPersist[id] = System.currentTimeMillis() / HOUR_MS
+            while (seenPersist.size > DIRECT_SEEN_MAX) {
+                seenPersist.remove(seenPersist.keys.first())
+            }
+            if (seenDirty) return
+            seenDirty = true
+        }
+        // Write once, shortly after, so a burst of packets causes a single save.
+        Thread {
+            try {
+                Thread.sleep(2000L)
+            } catch (_: InterruptedException) {
+            }
+            val snap = synchronized(seenPersist) {
+                seenDirty = false
+                val nowH = System.currentTimeMillis() / HOUR_MS
+                seenPersist.entries.removeAll { nowH - it.value > SEEN_KEEP_HOURS }
+                seenPersist.map { "${it.key}|${it.value}" }.toSet()
+            }
+            prefs.edit().putStringSet("seen_ids", snap).apply()
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun loadSeen() {
+        val nowH = System.currentTimeMillis() / HOUR_MS
+        val saved = prefs.getStringSet("seen_ids", emptySet()).orEmpty()
+        val entries = saved.mapNotNull { raw ->
+            val i = raw.lastIndexOf('|')
+            val h = if (i > 0) raw.substring(i + 1).toLongOrNull() else null
+            if (h == null || nowH - h > SEEN_KEEP_HOURS) null else raw.substring(0, i) to h
+        }.sortedBy { it.second }.takeLast(DIRECT_SEEN_MAX)
+        synchronized(seenPersist) { for ((id, h) in entries) seenPersist[id] = h }
+        // The saved ids are hashes of either kind of line, so both memories get them. An
+        // id that is in the wrong memory is never looked up and is only a few bytes.
+        synchronized(seenDirect) { for ((id, _) in entries) seenDirect.add(id) }
+        synchronized(seenGroup) { for ((id, _) in entries) seenGroup.add(id) }
     }
 
     private fun firstSeenGroup(line: String): Boolean = firstSeenIn(seenGroup, line, DIRECT_SEEN_MAX)
@@ -1099,6 +1148,7 @@ class Core private constructor(private val appCtx: Context) {
         sealMode = prefs.getBoolean("seal_mode", true)
         jitterLevel = prefs.getInt("jitter_level", Jitter.DEFAULT_LEVEL)
             .coerceIn(0, Jitter.LEVELS.size - 1)
+        loadSeen()
         synchronized(kem1024Contacts) {
             prefs.getStringSet("kem1024_contacts", emptySet())?.let { kem1024Contacts.addAll(it) }
         }
@@ -2705,6 +2755,9 @@ class Core private constructor(private val appCtx: Context) {
         private const val MAX_SEALED_BODY = 8000
         private const val MAX_FRAMES = 1000
         private const val DIRECT_SEEN_MAX = 2048
+        private const val HOUR_MS = 60L * 60 * 1000
+        // Accepted message age is 12 hours; keep one more hour so edges never replay.
+        private const val SEEN_KEEP_HOURS = 13L
 
         @Volatile
         private var instance: Core? = null
