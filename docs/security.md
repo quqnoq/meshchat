@@ -54,6 +54,22 @@ Wire format: `id|ttl|ephPub|kemCt|iv|ct` (base64 fields). Nothing in a packet
 names the sender or the recipient. The sender is inside the ciphertext, and
 every device simply tries to decrypt every packet it sees.
 
+## Delivery confirmation (second check mark)
+
+When a direct message arrives, the receiving phone sends back an ordinary
+encrypted, signed direct message that carries only the 64-bit wire id of the
+message it confirms (`\u0001ACK1:<id>`). The sender accepts it only from the
+contact the message was sent to, and then shows a second check mark. It means
+"the contact's phone received this", not "the person read it".
+
+- Confirmations are sent only to contacts whose app announced the `ack`
+  capability (a signed `CAP|key|ack|signature` frame), so older versions never
+  see them as odd text. Confirmations are never confirmed again.
+- They use the same encryption, padding, relay and jitter as any message.
+- Cost: one extra small packet per message, and the sender learns roughly when
+  the contact's phone was reachable. The menu item "Delivery confirmation" turns
+  sending them off; the second check mark then never appears for you.
+
 ## Contacts and verification
 
 Devices announce themselves with a `PUB` frame: name, EC public key, ML-KEM
