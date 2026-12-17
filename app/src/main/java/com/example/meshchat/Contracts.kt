@@ -28,7 +28,10 @@ data class ChatItem(
     val sealId: String = "",
     val sealState: Int = 0,
     // Outgoing sealed messages: the random-looking code the receiver sees.
-    val code: String = ""
+    val code: String = "",
+    // Outgoing message that is still being encrypted. It is shown at once and settles
+    // into a normal sent message (or disappears if encryption fails).
+    val pending: Boolean = false
 )
 
 interface UiHook {
