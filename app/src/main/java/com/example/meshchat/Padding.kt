@@ -4,10 +4,11 @@ package com.example.meshchat
 // Every size is a multiple of 256; few large steps reveal less than many small ones.
 // A direct message already carries about 3.5 KB of keys and signatures, so most real
 // messages land above 4096. 8192 covers the largest allowed message (MAX_BYTES), so all
-// normal messages look alike on the air. Only sealed bodies can go beyond it.
+// normal messages look alike on the air. 9216 does the same for the largest sealed message
+// (a sealed body is the text plus its encryption, about 5.4 KB for 4000 bytes).
 object Padding {
     private const val STEP = 256
-    private val SIZES = intArrayOf(256, 512, 2048, 4096, 8192)
+    private val SIZES = intArrayOf(256, 512, 2048, 4096, 8192, 9216)
 
     fun paddedSize(length: Int): Int =
         SIZES.firstOrNull { it >= length } ?: ((length + STEP - 1) / STEP * STEP)

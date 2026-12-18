@@ -2417,6 +2417,10 @@ class Core private constructor(private val appCtx: Context) {
                 val isNew = synchronized(relayStore) {
                     if (relayStore.containsKey(rk)) {
                         false
+                    } else if (!takeOpenToken()) {
+                        // Too many new packets at once (a flood). Not stored, so a real
+                        // packet is handled when a peer offers it again a little later.
+                        false
                     } else {
                         relayStore[rk] = line
                         while (relayStore.size > 256) {
@@ -2664,6 +2668,27 @@ class Core private constructor(private val appCtx: Context) {
         serverSock = null
     }
 
+    // Every new packet costs a decryption attempt (ECDH and ML-KEM), which a flooding
+    // device could use to drain the battery. New packets are therefore limited to a burst
+    // of OPEN_BURST and OPEN_PER_SEC after that, for all peers together. A normal chat
+    // needs a few per minute; a phone catching up on a full queue is served over a few
+    // exchanges.
+    private val openLock = Any()
+    private var openTokens = OPEN_BURST.toDouble()
+    private var openLast = System.nanoTime()
+
+    private fun takeOpenToken(): Boolean = synchronized(openLock) {
+        val now = System.nanoTime()
+        openTokens = minOf(OPEN_BURST.toDouble(), openTokens + (now - openLast) / 1e9 * OPEN_PER_SEC)
+        openLast = now
+        if (openTokens >= 1.0) {
+            openTokens -= 1.0
+            true
+        } else {
+            false
+        }
+    }
+
     // Per-peer limit on incoming connections, so one device cannot keep the server busy
     // and burn battery with decryption attempts. A normal peer connects about every 4
     // seconds (15 a minute), so the limit leaves plenty of room.
@@ -2867,6 +2892,8 @@ class Core private constructor(private val appCtx: Context) {
         private const val MAX_CONNS = 3
         private const val MAX_RELAY_TTL = 6
         private const val ACTIVE_WINDOW_MS = 120_000L
+        private const val OPEN_BURST = 128
+        private const val OPEN_PER_SEC = 4.0
         private const val IDLE_WAIT_MS = 15_000L
         private const val INBOUND_WINDOW_MS = 60_000L
         private const val MAX_INBOUND_PER_WINDOW = 40
