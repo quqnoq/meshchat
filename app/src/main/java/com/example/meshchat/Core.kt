@@ -358,6 +358,8 @@ object MeshCrypto {
     private fun longToBytes(v: Long): ByteArray =
         ByteArray(8) { i -> (v shr (56 - 8 * i)).toByte() }
 
+    fun longToBytesPublic(v: Long): ByteArray = longToBytes(v)
+
     private fun bytesToLong(b: ByteArray): Long {
         var v = 0L
         for (x in b) v = (v shl 8) or (x.toLong() and 0xFF)
@@ -541,7 +543,11 @@ object MeshCrypto {
         useChaCha: Boolean = false,
         ttl: Int = 6,
         pqPriv: ByteArray? = null,
-        useGost: Boolean = false
+        useGost: Boolean = false,
+        // The EC key the secret is agreed with. Normally the recipient's identity key; for
+        // forward secrecy it is the recipient's current epoch key. recipDer (the identity)
+        // still goes into the signature and the key derivation either way.
+        recipEcdhDer: ByteArray = recipDer
     ): String {
         require(kemVersion == 768 || kemVersion == 1024)
         val protocolVersion = if (useChaCha) 3 else 2
@@ -569,7 +575,7 @@ object MeshCrypto {
         val innerBytes = inner.toByteArray()
         val padded = Padding.pad(innerBytes)
         val ephPub = eph.public.encoded
-        val ecdh = ecdhSecret(eph.private, recipDer)
+        val ecdh = ecdhSecret(eph.private, recipEcdhDer)
         val params = if (kemVersion == 1024) MLKEMParameters.ml_kem_1024 else MLKEMParameters.ml_kem_768
         val kemPub = MLKEMPublicKeyParameters(params, recipKemPub)
         val enc = MLKEMGenerator(rnd).generateEncapsulated(kemPub)
@@ -1123,6 +1129,30 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var ackOn: Boolean = true
 
+    // Forward secrecy (off by default). When on, this phone makes a new set of epoch keys
+    // every day, announces it to contacts, deletes the old private halves after
+    // EpochKeys.KEEP_MS, and encrypts to a contact's epoch keys when it knows them.
+    @Volatile
+    var fsOn: Boolean = false
+
+    private val epochKeys = ArrayList<EpochKeys>()
+
+    private class EpochPub(
+        val created: Long,
+        val ecDer: ByteArray,
+        val kem: ByteArray,
+        val kem1024: ByteArray,
+        val frame: String
+    )
+
+    private val contactEpoch = HashMap<String, EpochPub>()
+
+    fun updateFs(enabled: Boolean) {
+        fsOn = enabled
+        prefs.edit().putBoolean("fs_on", enabled).apply()
+        if (enabled) maintainEpochs()
+    }
+
     fun updateAck(enabled: Boolean) {
         ackOn = enabled
         prefs.edit().putBoolean("ack_on", enabled).apply()
@@ -1169,6 +1199,7 @@ class Core private constructor(private val appCtx: Context) {
         shareContactDirectory = prefs.getBoolean("share_contact_directory", false)
         soundOn = prefs.getBoolean("sound_on", true)
         ackOn = prefs.getBoolean("ack_on", true)
+        fsOn = prefs.getBoolean("fs_on", false)
         synchronized(ackContacts) {
             prefs.getStringSet("ack_contacts", emptySet())?.let { ackContacts.addAll(it) }
         }
@@ -1234,6 +1265,105 @@ class Core private constructor(private val appCtx: Context) {
                 if (p.size == 6) pqFrames[p[2]] = frame
             }
         }
+        loadEpochState()
+    }
+
+    // ---------- Forward secrecy: epoch keys ----------
+
+    private fun loadEpochState() {
+        val now = System.currentTimeMillis()
+        // My own epoch keys (private halves are wrapped with the Keystore key).
+        prefs.getStringSet("epoch_keys", emptySet())?.forEach { raw ->
+            try {
+                val f = raw.split("|")
+                if (f.size != 7) return@forEach
+                val created = f[0].toLong()
+                if (EpochKeys.expired(created, now)) return@forEach
+                val ec = unsealPrivKey(f[4]) ?: return@forEach
+                val kem = unsealPrivKey(f[5]) ?: return@forEach
+                val kem1024 = unsealPrivKey(f[6]) ?: return@forEach
+                val k = EpochKeys.restore(created, ec, ub(f[1]), kem, ub(f[2]), kem1024, ub(f[3]))
+                synchronized(epochKeys) { epochKeys.add(k) }
+            } catch (_: Exception) {
+            }
+        }
+        synchronized(epochKeys) { epochKeys.sortBy { it.createdMs } }
+        // Epoch keys my contacts announced; they are checked again like new ones.
+        prefs.getStringSet("epoch_frames", emptySet())?.forEach { frame ->
+            val p = frame.split("|")
+            if (p.size == 8 && p[0] == "EPOCH") learnEpoch(frame, p, persist = false)
+        }
+    }
+
+    private fun saveEpochsLocked() {
+        val set = epochKeys.map { k ->
+            listOf(
+                k.createdMs.toString(), b64(k.ecPubDer), b64(k.kemPub), b64(k.kem1024Pub),
+                sealPrivKey(k.rawEc()), sealPrivKey(k.rawKem()), sealPrivKey(k.rawKem1024())
+            ).joinToString("|")
+        }.toSet()
+        prefs.edit().putStringSet("epoch_keys", set).apply()
+    }
+
+    // Deletes expired private halves, and makes a new key set when the newest is a day old.
+    private fun maintainEpochs() {
+        val now = System.currentTimeMillis()
+        synchronized(epochKeys) {
+            var changed = epochKeys.removeAll { EpochKeys.expired(it.createdMs, now) }
+            val newest = epochKeys.maxOfOrNull { it.createdMs }
+            if (fsOn && (newest == null || now - newest >= EpochKeys.DAY_MS)) {
+                epochKeys.add(EpochKeys.create(now))
+                changed = true
+            }
+            if (changed) saveEpochsLocked()
+        }
+    }
+
+    // EPOCH|ecKey|created|ecEpoch|kemEpoch768|kemEpoch1024|ecdsaSignature|mlDsaSignature
+    // Both signatures are required, so breaking ECDSA alone cannot swap in someone's keys.
+    private fun learnEpoch(line: String, p: List<String>, persist: Boolean = true) {
+        try {
+            val key = p[1]
+            val created = p[2].toLongOrNull() ?: return
+            if (!EpochKeys.usable(created, System.currentTimeMillis())) return
+            if (synchronized(contacts) { key !in contacts }) return
+            val old = synchronized(contactEpoch) { contactEpoch[key] }
+            if (old != null && old.created >= created) return
+            val idDer = ub(key)
+            val ecDer = ub(p[3])
+            val kem = ub(p[4])
+            val kem1024 = ub(p[5])
+            if (idDer.isEmpty() || idDer.size > 200 || ecDer.isEmpty() || ecDer.size > 200) return
+            if (kem.size != MeshCrypto.KEM_PUB_LEN || kem1024.size != MeshCrypto.KEM_1024_PUB_LEN) return
+            val input = EpochKeys.announceInput(idDer, created, ecDer, kem, kem1024)
+            if (!MeshCrypto.verifyPubPq(idDer, input, ub(p[6]))) return
+            val pq = pqKeyOf(key) ?: return
+            if (!PqSign.verify(pq, input, ub(p[7]))) return
+            synchronized(contactEpoch) { contactEpoch[key] = EpochPub(created, ecDer, kem, kem1024, line) }
+            if (persist) {
+                val frames = synchronized(contactEpoch) { contactEpoch.values.map { it.frame }.toSet() }
+                prefs.edit().putStringSet("epoch_frames", frames).apply()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    // A packet is opened with the long-term keys first, then with each epoch key set.
+    // A packet is not tagged with the key it was made for, so nothing about the
+    // recipient is visible on the air.
+    private fun openAny(line: String): DirectMsg? {
+        MeshCrypto.open(
+            line, ident.priv, ident.kemPriv, ident.pubDer, ident.kem1024Priv,
+            pqKeyOf = { pqKeyOf(b64(it)) }
+        )?.let { return it }
+        val keys = synchronized(epochKeys) { epochKeys.toList() }
+        for (k in keys.asReversed()) {
+            MeshCrypto.open(
+                line, k.ecPriv, k.kemPriv, ident.pubDer, k.kem1024Priv,
+                pqKeyOf = { pqKeyOf(b64(it)) }
+            )?.let { return it }
+        }
+        return null
     }
 
     private fun getOrCreateWrapperKey(): SecretKey {
@@ -2125,12 +2255,22 @@ class Core private constructor(private val appCtx: Context) {
             say("[!] Contact has not sent an ML-KEM key yet (both phones must run the latest version)", YEL)
             return null
         }
+        // Forward secrecy: use the contact's current epoch keys when they are known and fresh.
+        val epoch = if (fsOn && recipientKeys.first) {
+            synchronized(contactEpoch) { contactEpoch[recip] }
+                ?.takeIf { EpochKeys.usable(it.created, System.currentTimeMillis()) }
+        } else {
+            null
+        }
         return if (recipientKeys.first) {
             MeshCrypto.wrapVersioned(
-                body, recipDer, recipKem, ident.priv, ident.pubDer, kemVersion,
+                body, recipDer,
+                if (epoch == null) recipKem else if (kemVersion == 1024) epoch.kem1024 else epoch.kem,
+                ident.priv, ident.pubDer, kemVersion,
                 useChaCha = usesChaChaForContact(recip), ttl = 6,
                 pqPriv = if (pqKeyOf(recip) != null) ident.pqPriv else null,
-                useGost = gostLayer && synchronized(contacts) { recip in gostContacts }
+                useGost = gostLayer && synchronized(contacts) { recip in gostContacts },
+                recipEcdhDer = epoch?.ecDer ?: recipDer
             )
         } else {
             if (kemVersion == 1024) {
@@ -2398,6 +2538,9 @@ class Core private constructor(private val appCtx: Context) {
             "PUB3" -> {
                 if (p.size == 6) learnPqKey(line, p)
             }
+            "EPOCH" -> {
+                if (p.size == 8) learnEpoch(line, p)
+            }
             "GRP" -> {
                 // GRP|ecKey|room|timestamp|body|signature[|mlDsaSignature]
                 if (p.size in 6..7 && groupMode) {
@@ -2433,10 +2576,7 @@ class Core private constructor(private val appCtx: Context) {
                 if (!isNew) return
                 wakeMesh()
 
-                val opened = MeshCrypto.open(
-                    line, ident.priv, ident.kemPriv, ident.pubDer, ident.kem1024Priv,
-                    pqKeyOf = { pqKeyOf(b64(it)) }
-                )
+                val opened = openAny(line)
                 if (opened != null) {
                     // This packet is for us: do not forward it again (TTL 0).
                     synchronized(relayStore) {
@@ -2618,6 +2758,7 @@ class Core private constructor(private val appCtx: Context) {
                     if (!sleepOk(2000L)) break
                     continue
                 }
+                maintainEpochs()
                 val pinSet = pinPeers()
                 val devices = try {
                     val paired = adapter.bondedDevices?.toList().orEmpty()
@@ -2750,7 +2891,9 @@ class Core private constructor(private val appCtx: Context) {
 
     private fun announceFrames(): String {
         val myName = username
-        val key = "$myName|$ackOn|${b64(ident.pubDer)}"
+        if (fsOn) maintainEpochs()
+        val epoch = if (fsOn) synchronized(epochKeys) { epochKeys.maxByOrNull { it.createdMs } } else null
+        val key = "$myName|$ackOn|${b64(ident.pubDer)}|${epoch?.createdMs}"
         synchronized(announceLock) {
             if (key != announceKey) {
                 val sb = StringBuilder()
@@ -2776,6 +2919,17 @@ class Core private constructor(private val appCtx: Context) {
                 if (ackOn) {
                     val ackSig = MeshCrypto.signPubPq(ident.priv, ackCapInput(ident.pubDer))
                     sb.append("CAP|${b64(ident.pubDer)}|ack|${b64(ackSig)}\n")
+                }
+                if (epoch != null) {
+                    val input = EpochKeys.announceInput(
+                        ident.pubDer, epoch.createdMs, epoch.ecPubDer, epoch.kemPub, epoch.kem1024Pub
+                    )
+                    sb.append(
+                        "EPOCH|${b64(ident.pubDer)}|${epoch.createdMs}|${b64(epoch.ecPubDer)}|" +
+                            "${b64(epoch.kemPub)}|${b64(epoch.kem1024Pub)}|" +
+                            "${b64(MeshCrypto.signPubPq(ident.priv, input))}|" +
+                            "${b64(PqSign.sign(ident.pqPriv, input))}\n"
+                    )
                 }
                 announceText = sb.toString()
                 announceKey = key
