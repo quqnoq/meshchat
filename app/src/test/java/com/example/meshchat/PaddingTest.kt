@@ -40,9 +40,12 @@ class PaddingTest {
         val padded = Padding.pad(data)
         assertEquals(512, padded.size)
         assertArrayEquals(data, padded.copyOf(300))
-        // Above the largest fixed size the length used to be left unpadded.
-        assertEquals(4352, Padding.pad(ByteArray(4097)).size)
-        assertEquals(4352, Padding.pad(ByteArray(4180)).size)
+        // Everything between 4097 and 8192 bytes shares one size.
+        assertEquals(8192, Padding.pad(ByteArray(4097)).size)
+        assertEquals(8192, Padding.pad(ByteArray(7500)).size)
+        assertEquals(8192, Padding.pad(ByteArray(8192)).size)
+        // Above the largest fixed size it rounds up to the next multiple of 256.
+        assertEquals(8448, Padding.pad(ByteArray(8193)).size)
     }
 
     @Test
