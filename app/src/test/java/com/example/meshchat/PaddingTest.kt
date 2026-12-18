@@ -44,8 +44,11 @@ class PaddingTest {
         assertEquals(8192, Padding.pad(ByteArray(4097)).size)
         assertEquals(8192, Padding.pad(ByteArray(7500)).size)
         assertEquals(8192, Padding.pad(ByteArray(8192)).size)
+        // Sealed messages (up to about 8.9 KB inside) share one size too.
+        assertEquals(9216, Padding.pad(ByteArray(8193)).size)
+        assertEquals(9216, Padding.pad(ByteArray(8900)).size)
         // Above the largest fixed size it rounds up to the next multiple of 256.
-        assertEquals(8448, Padding.pad(ByteArray(8193)).size)
+        assertEquals(9472, Padding.pad(ByteArray(9217)).size)
     }
 
     @Test

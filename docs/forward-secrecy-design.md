@@ -53,6 +53,26 @@ they are. Only the key agreement input changes.
 - **Compatibility.** `D|4` is only sent to contacts that announced prekeys, the
   same way `D|2` and `D|3` are gated today.
 
+## Alternative worth considering first: rotating epoch keys
+
+One-time prekeys leak a recipient tag (see Costs and risks). A simpler variant
+avoids that:
+
+- Each phone makes a fresh EC P-256 and ML-KEM key pair every 24 hours (the
+  *epoch keys*), announces the new public halves in a signed frame, and keeps the
+  private halves wrapped by the Keystore.
+- A sender uses the contact's latest epoch keys. The packet carries **no key id**;
+  the recipient simply tries the current and the previous epoch key (two trial
+  decryptions, no new metadata).
+- Messages older than 12 hours are refused anyway, so a private epoch key is
+  deleted about 13 hours after it was replaced. Stealing the phone then reveals at
+  most the last day of recorded traffic, not everything ever received.
+- It is weaker than one-time prekeys (forward secrecy per day, not per message),
+  but it needs no per-message state and no new recipient tag.
+
+It still touches the core key agreement (the ECDH input is no longer the identity
+key), so it needs the same tests and two-phone trial described below.
+
 ## Before writing code
 
 - Decide the metadata question above.
