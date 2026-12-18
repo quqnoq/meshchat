@@ -2,9 +2,12 @@ package com.example.meshchat
 
 // Length hiding: plaintext is rounded up to a fixed size BEFORE encryption.
 // Every size is a multiple of 256; few large steps reveal less than many small ones.
+// A direct message already carries about 3.5 KB of keys and signatures, so most real
+// messages land above 4096. 8192 covers the largest allowed message (MAX_BYTES), so all
+// normal messages look alike on the air. Only sealed bodies can go beyond it.
 object Padding {
     private const val STEP = 256
-    private val SIZES = intArrayOf(256, 512, 2048, 4096)
+    private val SIZES = intArrayOf(256, 512, 2048, 4096, 8192)
 
     fun paddedSize(length: Int): Int =
         SIZES.firstOrNull { it >= length } ?: ((length + STEP - 1) / STEP * STEP)

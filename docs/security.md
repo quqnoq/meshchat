@@ -112,7 +112,7 @@ shows a warning.
 - **Integrity and authenticity**: tampering is detected and relays cannot
   forge messages.
 - **Sender and recipient privacy from relays** for direct messages.
-- **Message length**, partly, through padding.
+- **Message length**, partly, through padding (see the limit below).
 
 ## Known limitations
 
@@ -143,6 +143,13 @@ shows a warning.
   Duplicate detection does not use the ID alone but a hash of the whole packet
   without its TTL, so a node that copies an ID cannot make others drop the real
   packet.
+- **Message length is only partly hidden.** The inside of a message is padded to
+  256, 512, 2048, 4096 or 8192 bytes before encryption. Keys and signatures alone
+  take about 3.5 KB, so every message up to about 600 characters is padded to the
+  same size, and every message up to the 4000-byte limit to 8192. Sealed bodies
+  can exceed 8192, and then only a multiple of 256 is reached, so their length is
+  known to within 256 bytes. Whether a packet is a message, a confirmation or a
+  contact announcement can still be guessed from timing and size.
 - **Flooding.** The relay queue holds 256 entries (oldest dropped first)
   and there is no per-peer rate limit. Every received packet costs a
   decryption attempt.
