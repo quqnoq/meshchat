@@ -144,21 +144,20 @@ shows a warning.
   without its TTL, so a node that copies an ID cannot make others drop the real
   packet.
 - **Message length is only partly hidden.** The inside of a message is padded to
-  256, 512, 2048, 4096 or 8192 bytes before encryption. Keys and signatures alone
-  take about 3.5 KB, so every message up to about 600 characters is padded to the
-  same size, and every message up to the 4000-byte limit to 8192. Sealed bodies
-  can exceed 8192, and then only a multiple of 256 is reached, so their length is
-  known to within 256 bytes. Whether a packet is a message, a confirmation or a
-  contact announcement can still be guessed from timing and size.
-- **Flooding.** The relay queue holds 256 entries (oldest dropped first)
-  and there is no per-peer rate limit. Every received packet costs a
-  decryption attempt.
+  256, 512, 2048, 4096, 8192 or 9216 bytes before encryption. Keys and signatures
+  alone take about 3.5 KB, so every normal message (up to the 4000-byte limit) is
+  padded to 8192 and every sealed one to 9216. Whether a packet is a message, a
+  confirmation or a contact announcement can still be guessed from timing and size.
+- **Flooding.** The relay queue holds 256 entries (oldest dropped first). New
+  packets are accepted at a burst of 128 and then 4 a second, for all peers
+  together, and each peer address may open 40 connections a minute. Packets over
+  that rate are not stored, so honest peers offer them again later. A flooder in
+  radio range can still slow delivery to you, but can no longer make the phone
+  decrypt without limit.
 - **Connection handling.** Lines are read with a hard length limit, a watchdog
   closes any exchange that runs longer than 60 seconds, at most 3 connections
   run at once, and each peer address may open at most 40 incoming connections a
-  minute. Peers are still served one frame at a time and every received packet
-  still costs one decryption attempt, so a determined flooder in radio range
-  can still waste battery.
+  minute. Decryption attempts are limited as described under Flooding.
 - **Traffic patterns.** A random delay (200 to 600 ms by default, adjustable
   or off in the menu) is added once per connection before queued messages are
   sent. It does not hide that two phones exchange data, how often, or how many
