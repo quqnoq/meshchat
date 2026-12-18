@@ -1995,7 +1995,7 @@ class Core private constructor(private val appCtx: Context) {
                     // Sealing needs an encrypted room: the unlock code travels inside it.
                     val sealed = if (sealMode && pass.isNotEmpty()) MeshCrypto.seal(text) else null
                     sendGroupBody(room, pass, sealed?.body ?: text)
-                    sendKick.release()
+                    wakeMesh()
                     val who = if (pass.isNotEmpty()) "$room 🔒" else room
                     if (sealed != null) {
                         val sid = b64(sealed.id)
@@ -2027,7 +2027,7 @@ class Core private constructor(private val appCtx: Context) {
                     return@Thread
                 }
                 putRelay(wrapped, relayKey(wrapped))
-                sendKick.release()
+                wakeMesh()
                 if (sealed != null) {
                     val sid = b64(sealed.id)
                     rememberSentSeal(sid, SentSeal(sealed.key, recip))
@@ -2092,7 +2092,7 @@ class Core private constructor(private val appCtx: Context) {
             try {
                 val wrapped = wrapDirect(senderKey, MeshCrypto.ACK_PREFIX + id) ?: return@Thread
                 putRelay(wrapped, relayKey(wrapped))
-                sendKick.release()
+                wakeMesh()
             } catch (_: Exception) {
             }
         }.start()
@@ -2427,6 +2427,7 @@ class Core private constructor(private val appCtx: Context) {
                     }
                 }
                 if (!isNew) return
+                wakeMesh()
 
                 val opened = MeshCrypto.open(
                     line, ident.priv, ident.kemPriv, ident.pubDer, ident.kem1024Priv,
@@ -2487,6 +2488,16 @@ class Core private constructor(private val appCtx: Context) {
     // Wakes the client loop as soon as a new message is queued, so it does not wait out
     // the rest of its pause. Jitter, padding and encryption are unchanged.
     private val sendKick = java.util.concurrent.Semaphore(0)
+
+    // The mesh loop runs every few seconds while something is going on and slowly when
+    // nothing has happened for a while. Sending or receiving a new packet wakes it at once.
+    @Volatile
+    private var lastActivity = System.currentTimeMillis()
+
+    private fun wakeMesh() {
+        lastActivity = System.currentTimeMillis()
+        sendKick.release()
+    }
 
     private fun waitKick(ms: Long): Boolean = try {
         sendKick.tryAcquire(ms, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -2637,7 +2648,8 @@ class Core private constructor(private val appCtx: Context) {
                         }
                     }
                 }
-                if (!waitKick(4000L)) break
+                val busy = System.currentTimeMillis() - lastActivity < ACTIVE_WINDOW_MS
+                if (!waitKick(if (busy) 4000L else IDLE_WAIT_MS)) break
             }
         }.start()
     }
@@ -2702,6 +2714,51 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    // My identity announcement (PUB, PUB2, PUB3 and the capability frames). They only
+    // restate my public keys and name, signed with my keys, and carry no time, so they
+    // are built once and reused until the name or the confirmation switch changes.
+    // Signing them again on every connection (including a ML-DSA-65 signature) used up
+    // battery for nothing.
+    private val announceLock = Any()
+    private var announceKey = ""
+    private var announceText = ""
+
+    private fun announceFrames(): String {
+        val myName = username
+        val key = "$myName|$ackOn|${b64(ident.pubDer)}"
+        synchronized(announceLock) {
+            if (key != announceKey) {
+                val sb = StringBuilder()
+                val mySig = MeshCrypto.signPub(ident.priv, myName, ident.pubDer, ident.kemPub)
+                sb.append("PUB|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}|${b64(mySig)}\n")
+                val myV2Sig = MeshCrypto.signPubV2(
+                    ident.priv, myName, ident.pubDer, ident.kemPub, ident.kem1024Pub
+                )
+                sb.append(
+                    "PUB2|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}|" +
+                        "${b64(ident.kem1024Pub)}|${b64(myV2Sig)}\n"
+                )
+
+                val pqData = MeshCrypto.pubPqSigInput(myName, ident.pubDer, ident.pqPub)
+                sb.append(
+                    "PUB3|$myName|${b64(ident.pubDer)}|${b64(ident.pqPub)}|" +
+                        "${b64(MeshCrypto.signPubPq(ident.priv, pqData))}|" +
+                        "${b64(PqSign.sign(ident.pqPriv, pqData))}\n"
+                )
+
+                val capSig = MeshCrypto.signPubPq(ident.priv, gostCapInput(ident.pubDer))
+                sb.append("CAP|${b64(ident.pubDer)}|gost|${b64(capSig)}\n")
+                if (ackOn) {
+                    val ackSig = MeshCrypto.signPubPq(ident.priv, ackCapInput(ident.pubDer))
+                    sb.append("CAP|${b64(ident.pubDer)}|ack|${b64(ackSig)}\n")
+                }
+                announceText = sb.toString()
+                announceKey = key
+            }
+            return announceText
+        }
+    }
+
     // Returns the key in the peer's first PUB frame, which is the peer's own.
     private fun exchangeInner(socket: BluetoothSocket, isClient: Boolean): String? {
         var peerKey: String? = null
@@ -2710,30 +2767,7 @@ class Core private constructor(private val appCtx: Context) {
             val reader = sock.inputStream.bufferedReader(Charsets.UTF_8)
 
             fun pushFrames() {
-                val myName = username
-                val mySig = MeshCrypto.signPub(ident.priv, myName, ident.pubDer, ident.kemPub)
-                writer.write("PUB|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}|${b64(mySig)}\n")
-                val myV2Sig = MeshCrypto.signPubV2(
-                    ident.priv, myName, ident.pubDer, ident.kemPub, ident.kem1024Pub
-                )
-                writer.write(
-                    "PUB2|$myName|${b64(ident.pubDer)}|${b64(ident.kemPub)}|" +
-                        "${b64(ident.kem1024Pub)}|${b64(myV2Sig)}\n"
-                )
-
-                val pqData = MeshCrypto.pubPqSigInput(myName, ident.pubDer, ident.pqPub)
-                writer.write(
-                    "PUB3|$myName|${b64(ident.pubDer)}|${b64(ident.pqPub)}|" +
-                        "${b64(MeshCrypto.signPubPq(ident.priv, pqData))}|" +
-                        "${b64(PqSign.sign(ident.pqPriv, pqData))}\n"
-                )
-
-                val capSig = MeshCrypto.signPubPq(ident.priv, gostCapInput(ident.pubDer))
-                writer.write("CAP|${b64(ident.pubDer)}|gost|${b64(capSig)}\n")
-                if (ackOn) {
-                    val ackSig = MeshCrypto.signPubPq(ident.priv, ackCapInput(ident.pubDer))
-                    writer.write("CAP|${b64(ident.pubDer)}|ack|${b64(ackSig)}\n")
-                }
+                writer.write(announceFrames())
 
                 // Forward the contacts we know, with their original signatures.
                 val contactSnap = if (shareContactDirectory) {
@@ -2832,6 +2866,8 @@ class Core private constructor(private val appCtx: Context) {
         private const val MAX_CONTACTS = 500
         private const val MAX_CONNS = 3
         private const val MAX_RELAY_TTL = 6
+        private const val ACTIVE_WINDOW_MS = 120_000L
+        private const val IDLE_WAIT_MS = 15_000L
         private const val INBOUND_WINDOW_MS = 60_000L
         private const val MAX_INBOUND_PER_WINDOW = 40
         private const val EXCHANGE_TIMEOUT_MS = 60_000L
