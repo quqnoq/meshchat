@@ -70,6 +70,38 @@ contact the message was sent to, and then shows a second check mark. It means
   the contact's phone was reachable. The menu item "Delivery confirmation" turns
   sending them off; the second check mark then never appears for you.
 
+## Forward secrecy (on by default, can be switched off)
+
+While the menu item "Forward secrecy (daily keys)" is on (the default), a phone makes a new set
+of epoch keys every 24 hours: an EC P-256 pair and ML-KEM-768 and ML-KEM-1024
+pairs. It announces the public halves in an `EPOCH` frame signed with **both**
+ECDSA and ML-DSA-65 (a contact whose ML-DSA key is not known yet is not trusted for
+epoch keys), and encrypts to a contact's epoch keys when it knows a set younger
+than 30 hours. The key agreement is the same hybrid ECDH + ML-KEM derivation as
+before, with the identity still bound into the signature and the key derivation.
+
+The receiving phone tries the long-term keys first and then each stored epoch key
+set, so a packet carries no key id and nothing new about the recipient is visible
+on the air. The private halves are wrapped with the Keystore key like the identity
+keys, and are deleted 43 hours after they were made: 30 hours during which senders
+may still use them, plus the 12 hours a message may take to arrive, plus an hour of
+margin.
+
+What it gives: someone who later takes the phone's long-term keys or its saved data,
+and who recorded earlier traffic, cannot open messages that were encrypted to epoch
+keys that have since been deleted. What it does not give:
+- Protection for the last day or so of traffic, whose epoch keys still exist.
+- Protection from someone who holds the unlocked phone, or its Keystore, now.
+- Per-message forward secrecy (that needs one-time prekeys; see
+  forward-secrecy-design.md for the trade-off).
+- Any change for a contact whose app is older or has the switch off: messages to
+  them use their long-term keys as before.
+- A guarantee about flash storage: deleting a value from the app's saved data does
+  not promise that old bytes are wiped from the chip.
+
+Cost: one more EPOCH announcement per connection (about 8 KB), and up to two extra
+trial decryptions for a packet that is not for the phone.
+
 ## Contacts and verification
 
 Devices announce themselves with a `PUB` frame: name, EC public key, ML-KEM
@@ -116,9 +148,11 @@ shows a warning.
 
 ## Known limitations
 
-- **No forward secrecy.** Messages are encrypted to the recipient's
-  long-term keys. If those keys are extracted from a phone, recorded
-  traffic can be decrypted.
+- **Forward secrecy is daily, not per message, and needs both phones on the new
+  version.** With the switch off, or with a contact whose app is older, messages are encrypted to the recipient's
+  long-term keys: if those keys are extracted from a phone, recorded traffic can be
+  decrypted. With the switch on (the default) on both phones, only traffic encrypted to epoch keys
+  that still exist (at most about two days) is exposed.
 - **Post-quantum signatures (experimental).** Announcements, direct messages
   and group messages also carry an ML-DSA-65 signature. It is required only
   from senders whose ML-DSA key this phone has already stored. The first key
@@ -184,7 +218,7 @@ shows a warning.
 1. Connection limits: per-frame read timeouts and a limit on decryption attempts per peer (the exchange watchdog, line-length limit and per-peer connection rate limit are done).
 2. A per-hop way to authenticate TTL (the ID is already 64-bit and signed, and TTL can no longer be raised by a relay).
 3. Replay protection that survives restarts (done for the duplicate memory; counters would also stop a first-time replay).
-4. Forward secrecy (for example one-time prekeys or a ratchet).
+4. Per-message forward secrecy (one-time prekeys or a ratchet). Daily epoch keys are done, see above.
 5. Stronger group keys (random salt, per-member keys).
 6. Include the ML-DSA key in the verified fingerprint.
 7. Independent review of the crypto code.
