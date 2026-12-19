@@ -1228,6 +1228,12 @@ class MainActivity : Activity(), UiHook {
                 (if (core.ackOn) "ON" else "OFF")
         )
 
+        val fsIndex = menuItems.size
+        menuItems.add(
+            (if (l == Lang.ID) "Forward secrecy (kunci harian): " else "Forward secrecy (daily keys): ") +
+                (if (core.fsOn) "ON" else "OFF")
+        )
+
         val sealIndex = menuItems.size
         menuItems.add(
             (if (l == Lang.ID) "Pesan terkunci (kode buka dari pengirim): " else "Sealed messages (unlock code from sender): ") +
@@ -1275,6 +1281,13 @@ class MainActivity : Activity(), UiHook {
                     core.say(
                         if (core.sealMode) "[ok] Sealed messages enabled"
                         else "[ok] Sealed messages disabled",
+                        GREEN
+                    )
+                } else if (which == fsIndex) {
+                    core.updateFs(!core.fsOn)
+                    core.say(
+                        if (core.fsOn) "[ok] Forward secrecy on (needs the latest version on both phones)"
+                        else "[ok] Forward secrecy off",
                         GREEN
                     )
                 } else if (which == ackIndex) {
