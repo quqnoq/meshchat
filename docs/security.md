@@ -70,9 +70,9 @@ contact the message was sent to, and then shows a second check mark. It means
   the contact's phone was reachable. The menu item "Delivery confirmation" turns
   sending them off; the second check mark then never appears for you.
 
-## Forward secrecy (optional, off by default)
+## Forward secrecy (on by default, can be switched off)
 
-When the menu item "Forward secrecy (daily keys)" is on, a phone makes a new set
+While the menu item "Forward secrecy (daily keys)" is on (the default), a phone makes a new set
 of epoch keys every 24 hours: an EC P-256 pair and ML-KEM-768 and ML-KEM-1024
 pairs. It announces the public halves in an `EPOCH` frame signed with **both**
 ECDSA and ML-DSA-65 (a contact whose ML-DSA key is not known yet is not trusted for
@@ -148,10 +148,10 @@ shows a warning.
 
 ## Known limitations
 
-- **Forward secrecy is optional and daily, not per message.** With the switch off,
-  or with a contact whose app is older, messages are encrypted to the recipient's
+- **Forward secrecy is daily, not per message, and needs both phones on the new
+  version.** With the switch off, or with a contact whose app is older, messages are encrypted to the recipient's
   long-term keys: if those keys are extracted from a phone, recorded traffic can be
-  decrypted. With the switch on on both phones, only traffic encrypted to epoch keys
+  decrypted. With the switch on (the default) on both phones, only traffic encrypted to epoch keys
   that still exist (at most about two days) is exposed.
 - **Post-quantum signatures (experimental).** Announcements, direct messages
   and group messages also carry an ML-DSA-65 signature. It is required only

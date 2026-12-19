@@ -1129,11 +1129,11 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var ackOn: Boolean = true
 
-    // Forward secrecy (off by default). When on, this phone makes a new set of epoch keys
+    // Forward secrecy (on by default). When on, this phone makes a new set of epoch keys
     // every day, announces it to contacts, deletes the old private halves after
     // EpochKeys.KEEP_MS, and encrypts to a contact's epoch keys when it knows them.
     @Volatile
-    var fsOn: Boolean = false
+    var fsOn: Boolean = true
 
     private val epochKeys = ArrayList<EpochKeys>()
 
@@ -1199,7 +1199,7 @@ class Core private constructor(private val appCtx: Context) {
         shareContactDirectory = prefs.getBoolean("share_contact_directory", false)
         soundOn = prefs.getBoolean("sound_on", true)
         ackOn = prefs.getBoolean("ack_on", true)
-        fsOn = prefs.getBoolean("fs_on", false)
+        fsOn = prefs.getBoolean("fs_on", true)
         synchronized(ackContacts) {
             prefs.getStringSet("ack_contacts", emptySet())?.let { ackContacts.addAll(it) }
         }
