@@ -156,8 +156,12 @@ shows a warning.
 - **Post-quantum signatures (experimental).** Announcements, direct messages
   and group messages also carry an ML-DSA-65 signature. It is required only
   from senders whose ML-DSA key this phone has already stored. The first key
-  seen is kept and is not part of the displayed fingerprint, so an attacker
-  able to break ECDSA before that first exchange could substitute a key.
+  seen is kept. The verify dialog shows a SHA-256 fingerprint of it next to the
+  EC fingerprint, and both must be compared. The contact PIN and QR code still
+  cover only the EC key, and a contact verified before its ML-DSA key arrived
+  is not covered for that key (the dialog says so). So an attacker able to
+  break ECDSA before the first exchange could substitute a key for a contact
+  whose ML-DSA fingerprint has not been compared.
 - **Kuznyechik layer (experimental).** On by default: Kuznyechik-CTR with
   HMAC-Streebog-256 inside AES-GCM, for group messages and for direct messages
   to contacts that announced support. It is a custom composition that has not
@@ -184,12 +188,17 @@ shows a warning.
   confirmation or a contact announcement can still be guessed from timing and size.
 - **Flooding.** The relay queue holds 256 entries (oldest dropped first). New
   packets are accepted at a burst of 128 and then 4 a second, for all peers
-  together, and each peer address may open 40 connections a minute. Packets over
-  that rate are not stored, so honest peers offer them again later. A flooder in
+  together. Each peer address also has its own budget of a burst of 64 and then
+  2 a second, so one flooding peer cannot use up the shared budget, and may open
+  at most 40 connections a minute. Packets over these rates are not stored, so
+  honest peers offer them again later (a full queue of 256 takes about a minute
+  and a half to catch up on, not half a minute). A flooder in
   radio range can still slow delivery to you, but can no longer make the phone
   decrypt without limit.
 - **Connection handling.** Lines are read with a hard length limit, a watchdog
-  closes any exchange that runs longer than 60 seconds, at most 3 connections
+  closes any exchange that runs longer than 60 seconds or in which one single
+  line takes more than 15 seconds to arrive once its first character has come
+  (a slow-drip peer), at most 3 connections
   run at once, and each peer address may open at most 40 incoming connections a
   minute. Decryption attempts are limited as described under Flooding.
 - **Traffic patterns.** A random delay (200 to 600 ms by default, adjustable
@@ -215,12 +224,12 @@ shows a warning.
 
 ## Hardening roadmap
 
-1. Connection limits: per-frame read timeouts and a limit on decryption attempts per peer (the exchange watchdog, line-length limit and per-peer connection rate limit are done).
+1. Connection limits: done (exchange watchdog, per-line read timeout, line-length limit, per-peer connection rate limit and per-peer limit on new packets). Not done: a per-peer limit on what is added to the relay queue beyond that budget.
 2. A per-hop way to authenticate TTL (the ID is already 64-bit and signed, and TTL can no longer be raised by a relay).
 3. Replay protection that survives restarts (done for the duplicate memory; counters would also stop a first-time replay).
 4. Per-message forward secrecy (one-time prekeys or a ratchet). Daily epoch keys are done, see above.
 5. Stronger group keys (random salt, per-member keys).
-6. Include the ML-DSA key in the verified fingerprint.
+6. Include the ML-DSA key in the verified fingerprint. Partly done: the verify dialog shows and asks to compare its SHA-256. Still open: one combined fingerprint, the ML-DSA key in the PIN and QR code, and remembering which ML-DSA key a contact was verified with.
 7. Independent review of the crypto code.
 
 ## Reporting vulnerabilities

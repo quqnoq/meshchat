@@ -69,8 +69,11 @@ to the sender, not devices further away.
 | Duplicate memory, direct messages | 2048 entries |
 | Duplicate memory, group messages | 2048 entries |
 | New packets opened (decryption attempts), all peers together | burst of 128, then 4 per second |
+| New packets opened, per peer address | burst of 64, then 2 per second |
 | Incoming connections per peer | 40 per 60 seconds |
 | Frames read per connection | 1000 |
+| One line, from its first character to its end | 15 seconds |
+| Whole exchange | 60 seconds |
 | Message size | `MAX_BYTES` (see `Contracts.kt`), checked on send and receive |
 | Longest accepted line | `MAX_BYTES * 2 + 2048` characters |
 
