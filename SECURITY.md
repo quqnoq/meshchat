@@ -6,8 +6,9 @@ Do not rely on it where your safety depends on it.
 ## Supported versions
 
 Only the latest release on the `main` branch receives fixes.
-All phones in a chat must run the same version; the wire format
-changes between versions.
+Phones should run the same version. Older direct-message formats stay
+readable, but newer protocol options (such as forward secrecy) only work
+between phones that both support them.
 
 ## Reporting a vulnerability
 
@@ -30,12 +31,16 @@ leaked and replace it.
 
 ## Known limitations
 
-- No forward secrecy against later compromise of a recipient's
-  long-term keys.
+- Forward secrecy is daily, not per message, and only works between phones
+  that both run a version with it and have it switched on. Otherwise messages
+  are encrypted to long-term keys, so a later compromise of a recipient's
+  long-term keys exposes recorded traffic. Traffic from the last day or so is
+  exposed either way. See [docs/security.md](docs/security.md).
 - The relay queue can be flooded with junk packets, which can delay
   or drop forwarded messages.
 - Group chats use a shared passphrase. Anyone who knows it can read
-  the room. The replay cache is in memory and is lost on restart.
+  the room. The replay cache keeps packet hashes (not text) for 13 hours,
+  also across restarts, but clearing the app's data clears it.
 - Contact names are self-asserted. Verify key fingerprints (the
   checkmark) before trusting a name.
 - Bluetooth metadata is visible to nearby devices: contact names,
