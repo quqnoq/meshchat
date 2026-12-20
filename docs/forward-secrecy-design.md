@@ -1,6 +1,9 @@
 # Forward secrecy: design proposal
 
-> **Status: proposal, not implemented.** Nothing in this file is in the app yet.
+> **Status:** the *rotating epoch keys* variant (see "Alternative worth considering
+> first" below) is **implemented** and on by default; see "Forward secrecy" in
+> [security.md](security.md) and `EpochKeys.kt`. The **one-time prekeys** design in
+> this file is still only a proposal and is not in the app.
 
 ## The problem
 
