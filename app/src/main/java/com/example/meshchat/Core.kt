@@ -1839,6 +1839,10 @@ class Core private constructor(private val appCtx: Context) {
     private fun pqKeyOf(key: String): ByteArray? =
         synchronized(contacts) { pqFrames[key] }?.let { ub(it.split("|")[3]) }
 
+    // The contact's ML-DSA key (null until its signed announcement has been received), so the
+    // verify dialog can show it next to the EC key.
+    fun contactPqKey(key: String): ByteArray? = pqKeyOf(key)
+
     fun setKem1024ForContact(key: String, enabled: Boolean): Boolean {
         synchronized(contacts) {
             if (enabled && (key !in versionedContacts || kem1024Keys[key].isNullOrEmpty())) {
@@ -2818,7 +2822,19 @@ class Core private constructor(private val appCtx: Context) {
     private var openTokens = OPEN_BURST.toDouble()
     private var openLast = System.nanoTime()
 
-    private fun takeOpenToken(): Boolean = synchronized(openLock) {
+    // The peer whose frames the current thread is handling (set in exchange()). Each peer
+    // address has its own, smaller budget, so one flooding peer cannot use up the shared
+    // budget above and keep honest peers from being served.
+    private val openPeer = ThreadLocal<String?>()
+    private val peerOpens = PeerBuckets(PEER_OPEN_BURST, PEER_OPEN_PER_SEC)
+
+    private fun takeOpenToken(): Boolean {
+        val peer = openPeer.get()
+        if (peer != null && !peerOpens.tryTake(peer)) return false
+        return takeGlobalOpenToken()
+    }
+
+    private fun takeGlobalOpenToken(): Boolean = synchronized(openLock) {
         val now = System.nanoTime()
         openTokens = minOf(OPEN_BURST.toDouble(), openTokens + (now - openLast) / 1e9 * OPEN_PER_SEC)
         openLast = now
@@ -2850,32 +2866,52 @@ class Core private constructor(private val appCtx: Context) {
     }
 
     // Reads one line with a hard length limit (BufferedReader.readLine has none).
-    private fun readBoundedLine(r: java.io.BufferedReader, max: Int): String? {
+    // The clock (when given) starts when the first character of the line arrives, so a peer
+    // that sends a line one byte at a time can be cut off (see exchange()).
+    private fun readBoundedLine(r: java.io.BufferedReader, max: Int, clock: LineClock? = null): String? {
         val sb = StringBuilder()
-        while (true) {
-            val c = r.read()
-            if (c < 0) return if (sb.isEmpty()) null else sb.toString()
-            if (c == '\n'.code) return sb.toString()
-            if (c != '\r'.code) sb.append(c.toChar())
-            if (sb.length > max) throw java.io.IOException("line too long")
+        var started = false
+        try {
+            while (true) {
+                val c = r.read()
+                if (!started) {
+                    clock?.lineStarted()
+                    started = true
+                }
+                if (c < 0) return if (sb.isEmpty()) null else sb.toString()
+                if (c == '\n'.code) return sb.toString()
+                if (c != '\r'.code) sb.append(c.toChar())
+                if (sb.length > max) throw java.io.IOException("line too long")
+            }
+        } finally {
+            clock?.lineDone()
         }
     }
 
     private fun exchange(socket: BluetoothSocket, isClient: Boolean): String? {
         // Bluetooth sockets have no read timeout, so a watchdog closes the socket when
-        // the exchange takes too long (stalled or slow-drip peer).
+        // the exchange takes too long (stalled or slow-drip peer), or when one single line
+        // takes longer than LINE_TIMEOUT_MS to arrive once it has started.
+        val clock = LineClock()
+        val deadlineNs = System.nanoTime() + EXCHANGE_TIMEOUT_MS * 1_000_000L
         val watchdog = Thread {
             try {
-                Thread.sleep(EXCHANGE_TIMEOUT_MS)
+                while (System.nanoTime() < deadlineNs && !clock.stalled(LINE_TIMEOUT_MS)) {
+                    Thread.sleep(WATCHDOG_POLL_MS)
+                }
                 try { socket.close() } catch (_: Exception) {}
             } catch (_: InterruptedException) {
             }
         }
         watchdog.isDaemon = true
         watchdog.start()
+        // takeOpenToken() runs on this thread while frames are handled and needs to know
+        // which peer is sending them.
+        openPeer.set(try { socket.remoteDevice.address } catch (_: Exception) { "?" })
         try {
-            return exchangeInner(socket, isClient)
+            return exchangeInner(socket, isClient, clock)
         } finally {
+            openPeer.remove()
             watchdog.interrupt()
         }
     }
@@ -2939,7 +2975,7 @@ class Core private constructor(private val appCtx: Context) {
     }
 
     // Returns the key in the peer's first PUB frame, which is the peer's own.
-    private fun exchangeInner(socket: BluetoothSocket, isClient: Boolean): String? {
+    private fun exchangeInner(socket: BluetoothSocket, isClient: Boolean, clock: LineClock): String? {
         var peerKey: String? = null
         socket.use { sock ->
             val writer = sock.outputStream.bufferedWriter(Charsets.UTF_8)
@@ -3015,7 +3051,7 @@ class Core private constructor(private val appCtx: Context) {
             fun pullFrames() {
                 var frames = 0
                 while (frames < MAX_FRAMES) {
-                    val line = readBoundedLine(reader, MAX_LINE_CHARS) ?: break
+                    val line = readBoundedLine(reader, MAX_LINE_CHARS, clock) ?: break
                     if (line == "END") break
                     frames++
                     // One malformed line must not abort the whole exchange.
@@ -3052,6 +3088,14 @@ class Core private constructor(private val appCtx: Context) {
         private const val INBOUND_WINDOW_MS = 60_000L
         private const val MAX_INBOUND_PER_WINDOW = 40
         private const val EXCHANGE_TIMEOUT_MS = 60_000L
+        // One line (at most MAX_LINE_CHARS, 16 KB) must finish arriving within this time
+        // after its first character. Normal Bluetooth moves that in well under a second.
+        private const val LINE_TIMEOUT_MS = 15_000L
+        private const val WATCHDOG_POLL_MS = 1_000L
+        // New packets one peer address may offer: a burst, then a steady rate. Half of
+        // the shared burst and half of the shared rate (OPEN_BURST, OPEN_PER_SEC).
+        private const val PEER_OPEN_BURST = 64
+        private const val PEER_OPEN_PER_SEC = 2.0
         private const val MAX_LINE_CHARS = 16 * 1024
         private const val SEAL_MAP_MAX = 256
         // 4000 bytes of text, padded and encrypted, as a sealed body.
