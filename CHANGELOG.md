@@ -13,6 +13,19 @@ the notable changes between builds.
   ML-DSA-65) and deleted 43 hours after creation. On by default; the menu item
   "Forward secrecy (daily keys)" turns it off. (#29)
 
+- The verify dialog now also shows the SHA-256 fingerprint of the contact's
+  ML-DSA key (and your own), to be compared like the EC fingerprint. It says
+  when the key has not been received yet.
+
+### Security
+
+- A single line that takes more than 15 seconds to arrive is now cut off, so a
+  slow-drip peer can no longer hold a connection slot for the whole 60 s.
+- Every peer address has its own budget for new packets (burst of 64, then
+  2 per second) on top of the shared one, so one flooding peer cannot use up the
+  shared budget. Catching up on a full relay queue from one peer takes longer
+  than before (about a minute and a half instead of half a minute).
+
 ### Changed
 
 - The duplicate-packet memory now holds up to 2048 entries for both direct and

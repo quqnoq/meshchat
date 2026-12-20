@@ -330,6 +330,13 @@ fun fpFull(data: ByteArray): String {
     return hex.chunked(4).joinToString(" ")
 }
 
+// Fingerprint of an ML-DSA public key. The key itself is about 2 KB, so the SHA-256 of it is
+// shown, in the same format as fpFull. "-" when there is no key.
+fun fpPq(pq: ByteArray?): String {
+    if (pq == null || pq.isEmpty()) return "-"
+    return fpFull(java.security.MessageDigest.getInstance("SHA-256").digest(pq))
+}
+
 fun fpShort(key: String): String {
     val clean = key.trim()
     if (clean.length <= 10) return clean
