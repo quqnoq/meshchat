@@ -31,6 +31,7 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 - Works offline over Bluetooth RFCOMM, no internet or server
 - Text only: no photos, files or other media are sent between phones
 - **Direct chat:** end-to-end encryption with ECDH (`secp256r1`) + ML-KEM-768 (optional ML-KEM-1024) through versioned HKDF-SHA256, then AES-256-GCM. A ChaCha20-Poly1305 inner layer with an independent key is on by default for contacts that support it. New and legacy direct-message formats remain readable; packet padding reduces exact-length leakage
+- **Daily forward secrecy** (on by default, can be switched off): each phone makes new epoch keys every 24 hours and deletes the private halves about 43 hours later. Messages to contacts that also support it are encrypted to those keys, so keys taken from a phone later cannot open older recorded traffic. This is per day, not per message; see [docs/security.md](docs/security.md)
 - **Signed messages:** every direct message is signed with the sender's identity key (ECDSA, SHA-256) inside the encrypted payload. The signature covers the packet ID, the recipient, the sender and the message, so messages cannot be forged, altered or redirected to another recipient
 - **Signed announcements and group messages:** a contact announcement (name, EC key and ML-KEM key) and every group message are signed with the sender's identity key and checked before they are accepted
 - **Fingerprint verification** (`VERIFY` / `UNVERIFY`): sender names are shown in green with a ✓ only after you verify the contact; unverified senders are shown in yellow
@@ -72,4 +73,24 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 > **Updating:** the release notes say whether the APK is a **Signed release APK** or a **Debug APK**.
 >
 > - **Signed release APK:** signed with the same key on every build, so you can install it over the old version and keep your data.
-> - **Debug APK:** signed with a debug key that changes on every build, so Android refuses to install it over an old one. Uninstall the old app first. This resets your ident
+> - **Debug APK:** signed with a debug key that changes on every build, so Android refuses to install it over an old one. Uninstall the old app first. This resets your identity keys and contacts, so you have to exchange contacts and verify fingerprints again.
+
+## How to use
+
+1. **Pair the phones** in Android Bluetooth settings, then open MeshChat on both and allow the Bluetooth permissions. The app connects to paired phones in the background and exchanges contact announcements on its own.
+2. **Add a contact** from the "connect a friend" dialog. Any one of these works:
+   - show your QR code and let your friend scan it (or scan theirs; the camera permission is only used for this)
+   - type your friend's PIN (`XXXX-XXXX-XXXX`) in the dialog
+   - type `/add XXXX-XXXX-XXXX` in the chat input. `/pin` shows your own PIN
+3. **Verify the contact.** Open the contact's verify dialog, compare the fingerprint with your friend over another channel (in person, ideally), then tap **VERIFY ✓**. Until then the name is shown in yellow and could be an impersonator.
+4. **Send messages.** Direct messages go to one contact and may be relayed over other paired phones. Group messages use a room name and passphrase; a room without a passphrase is sent **unencrypted**.
+5. **Profile.** Tap your username to change it, or to set or remove a profile photo. The photo is stored only on your phone.
+6. **Menu.** Theme, accent color, language, delivery confirmation (✓✓), forward secrecy (daily keys), contact directory sharing and the send delay are set there.
+
+## Documentation
+
+See [docs/](docs/README.md) for the architecture, cryptography and threat model, relay design and build instructions. Security issues: see [SECURITY.md](SECURITY.md).
+
+## License
+
+[The Unlicense](LICENSE)

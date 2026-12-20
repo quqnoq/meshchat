@@ -66,17 +66,23 @@ to the sender, not devices further away.
 |---|---|
 | Relay queue size | 256 packets, oldest dropped first |
 | Hop limit (TTL) | default 6, maximum 16 |
-| Duplicate memory, direct messages | 512 entries |
-| Duplicate memory, group messages | 512 entries |
+| Duplicate memory, direct messages | 2048 entries |
+| Duplicate memory, group messages | 2048 entries |
+| New packets opened (decryption attempts), all peers together | burst of 128, then 4 per second |
+| Incoming connections per peer | 40 per 60 seconds |
+| Frames read per connection | 1000 |
 | Message size | `MAX_BYTES` (see `Contracts.kt`), checked on send and receive |
 | Longest accepted line | `MAX_BYTES * 2 + 2048` characters |
 
-The queue and duplicate memory live in RAM only. Closing the app clears
-them, and undelivered packets are lost.
+The relay queue lives in RAM only. Closing the app clears it, and undelivered
+packets are lost. The duplicate memory also survives a restart: only the
+SHA-256 of each packet and the hour it was seen are saved, for 13 hours.
 
 ## Not implemented yet
 
-- Per-peer rate limits and limits on the number of frames per connection
+- Per-peer limits on how many packets a peer can add to the relay queue
+  (decryption attempts and incoming connections are limited, see above, but
+  the queue can still be flooded)
 - Expiry of queued packets by time
 - Authenticated TTL (a relay can change it) and longer packet IDs
 - Relaying of group messages
