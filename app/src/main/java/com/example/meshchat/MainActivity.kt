@@ -1829,12 +1829,23 @@ class MainActivity : Activity(), UiHook {
         }
         val nm = synchronized(core.contacts) { core.contacts[k] } ?: "?"
         val ok = k in core.verified
+        // The ML-DSA key is not covered by the EC fingerprint, so it is shown and compared
+        // too. "-" means it has not been received yet (or the contact's app is older).
+        val pqPeer = fpPq(core.contactPqKey(k))
+        val pqNote = if (pqPeer == "-") {
+            "\n(Post-quantum key not received yet: this check does not cover it. Verify again later.)"
+        } else {
+            ""
+        }
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
             .setTitle(nm)
             .setMessage(
                 "Fingerprint:\n${fpFull(ub(k))}\n\nSelf:\n${fpFull(core.ident.bundle)}\n\n" +
+                    "Post-quantum key (ML-DSA, SHA-256):\n$pqPeer\n\n" +
+                    "Self:\n${fpPq(core.ident.pqPub)}$pqNote\n\n" +
+                    "Compare both values with what your contact's phone shows under \"Self\".\n\n" +
                     "ID: ${fpShort(k)} (${I18n.verifiedTag(core.lang, ok)})"
             )
             .setPositiveButton(if (ok) "UNVERIFY" else "VERIFY ✓") { _, _ ->
