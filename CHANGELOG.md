@@ -26,6 +26,11 @@ the notable changes between builds.
   shared budget. Catching up on a full relay queue from one peer takes longer
   than before (about a minute and a half instead of half a minute).
 
+- Packets in the relay queue are dropped after 13 hours. Phones refuse
+  messages older than 12 hours, so older packets were only taking space and
+  being offered to every phone that connected, until 256 newer ones pushed them
+  out.
+
 ### Changed
 
 - The duplicate-packet memory now holds up to 2048 entries for both direct and

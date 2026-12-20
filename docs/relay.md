@@ -65,6 +65,7 @@ to the sender, not devices further away.
 | Limit | Value |
 |---|---|
 | Relay queue size | 256 packets, oldest dropped first |
+| Relay queue age | 13 hours, then the packet is dropped and no longer offered |
 | Hop limit (TTL) | default 6, maximum 16 |
 | Duplicate memory, direct messages | 2048 entries |
 | Duplicate memory, group messages | 2048 entries |
@@ -78,15 +79,15 @@ to the sender, not devices further away.
 | Longest accepted line | `MAX_BYTES * 2 + 2048` characters |
 
 The relay queue lives in RAM only. Closing the app clears it, and undelivered
-packets are lost. The duplicate memory also survives a restart: only the
+packets are lost. A packet is dropped after 13 hours in the queue: phones refuse
+messages older than 12 hours, so by then no phone could accept it. (The age is
+that of the packet in this phone's queue, not the age of the message, which a
+relay cannot read. A packet re-offered later by another phone starts a new 13
+hours here, but its hop count still limits how far it travels.) The duplicate memory also survives a restart: only the
 SHA-256 of each packet and the hour it was seen are saved, for 13 hours.
 
 ## Not implemented yet
 
-- Per-peer limits on how many packets a peer can add to the relay queue
-  (decryption attempts and incoming connections are limited, see above, but
-  the queue can still be flooded)
-- Expiry of queued packets by time
 - Authenticated TTL (a relay can change it) and longer packet IDs
 - Relaying of group messages
 - Keeping the queue across restarts
