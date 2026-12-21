@@ -1019,7 +1019,12 @@ class Core private constructor(private val appCtx: Context) {
     private val pubSigs = LinkedHashMap<String, String>()
     private val pubV2Sigs = LinkedHashMap<String, String>()
     val verified = LinkedHashSet<String>()
-    private val relayStore = LinkedHashMap<String, String>()
+    // Packets this phone passes on. Locked with synchronized(relayStore) around every call.
+    // Time is measured with elapsedRealtime, which keeps counting while the phone sleeps and
+    // does not change when the user sets the date.
+    private val relayStore = RelayQueue(RELAY_MAX_ENTRIES, RELAY_MAX_AGE_MS) {
+        android.os.SystemClock.elapsedRealtime()
+    }
 
     // Each contact's signed PUB3 frame, which holds its ML-DSA key. The first key is kept.
     private val pqFrames = LinkedHashMap<String, String>()
@@ -2437,11 +2442,7 @@ class Core private constructor(private val appCtx: Context) {
     private fun putRelay(line: String, customId: String? = null) {
         val id = customId ?: fpShort(b64(MessageDigest.getInstance("SHA-256").digest(line.toByteArray(Charsets.UTF_8))))
         synchronized(relayStore) {
-            relayStore[id] = line
-            while (relayStore.size > 256) {
-                val firstKey = relayStore.keys.firstOrNull() ?: break
-                relayStore.remove(firstKey)
-            }
+            relayStore.put(id, line)
         }
     }
 
@@ -2562,18 +2563,14 @@ class Core private constructor(private val appCtx: Context) {
                 val rk = relayKey(line) ?: return
 
                 val isNew = synchronized(relayStore) {
-                    if (relayStore.containsKey(rk)) {
+                    if (relayStore.contains(rk)) {
                         false
                     } else if (!takeOpenToken()) {
                         // Too many new packets at once (a flood). Not stored, so a real
                         // packet is handled when a peer offers it again a little later.
                         false
                     } else {
-                        relayStore[rk] = line
-                        while (relayStore.size > 256) {
-                            val firstKey = relayStore.keys.firstOrNull() ?: break
-                            relayStore.remove(firstKey)
-                        }
+                        relayStore.put(rk, line)
                         true
                     }
                 }
@@ -2587,9 +2584,9 @@ class Core private constructor(private val appCtx: Context) {
                         if (versioned) {
                             val forwarded = p.toMutableList()
                             forwarded[ttlIndex] = "0"
-                            relayStore[rk] = forwarded.joinToString("|")
+                            relayStore.put(rk, forwarded.joinToString("|"))
                         } else {
-                            relayStore[rk] = listOf(pktId, "0", p[2], p[3], p[4], p[5]).joinToString("|")
+                            relayStore.put(rk, listOf(pktId, "0", p[2], p[3], p[4], p[5]).joinToString("|"))
                         }
                     }
                     if (!firstSeenIn(seenDirect, rk, DIRECT_SEEN_MAX)) return
@@ -3018,7 +3015,7 @@ class Core private constructor(private val appCtx: Context) {
                     Thread.sleep(delay)
                 }
 
-                val relaySnap = synchronized(relayStore) { relayStore.values.toList() }
+                val relaySnap = synchronized(relayStore) { relayStore.snapshot() }
                 for (rawLine in relaySnap) {
                     val parts = rawLine.split("|")
                     if (parts[0] == "GRP") {
@@ -3081,6 +3078,10 @@ class Core private constructor(private val appCtx: Context) {
         private const val MAX_CONTACTS = 500
         private const val MAX_CONNS = 3
         private const val MAX_RELAY_TTL = 6
+        private const val RELAY_MAX_ENTRIES = 256
+        // Messages older than 12 hours are refused (see MeshCrypto), so a packet that has been
+        // queued here for more than that, plus an hour of margin, is useless to every phone.
+        private const val RELAY_MAX_AGE_MS = 13L * 60 * 60 * 1000
         private const val ACTIVE_WINDOW_MS = 120_000L
         private const val OPEN_BURST = 128
         private const val OPEN_PER_SEC = 4.0

@@ -186,7 +186,9 @@ shows a warning.
   alone take about 3.5 KB, so every normal message (up to the 4000-byte limit) is
   padded to 8192 and every sealed one to 9216. Whether a packet is a message, a
   confirmation or a contact announcement can still be guessed from timing and size.
-- **Flooding.** The relay queue holds 256 entries (oldest dropped first). New
+- **Flooding.** The relay queue holds 256 entries (oldest dropped first) and
+  drops an entry after 13 hours, so stale or junk packets do not stay and are
+  not offered to every phone that connects. New
   packets are accepted at a burst of 128 and then 4 a second, for all peers
   together. Each peer address also has its own budget of a burst of 64 and then
   2 a second, so one flooding peer cannot use up the shared budget, and may open
@@ -224,9 +226,9 @@ shows a warning.
 
 ## Hardening roadmap
 
-1. Connection limits: done (exchange watchdog, per-line read timeout, line-length limit, per-peer connection rate limit and per-peer limit on new packets). Not done: a per-peer limit on what is added to the relay queue beyond that budget.
+1. Connection limits: done (exchange watchdog, per-line read timeout, line-length limit, per-peer connection rate limit, and a per-peer limit on new packets, which also limits what a peer can add to the relay queue). Queued packets also expire after 13 hours.
 2. A per-hop way to authenticate TTL (the ID is already 64-bit and signed, and TTL can no longer be raised by a relay).
-3. Replay protection that survives restarts (done for the duplicate memory; counters would also stop a first-time replay).
+3. Replay protection that survives restarts (done for the duplicate memory). Per-sender counters were considered and judged not worth a format change: a packet replayed to a phone that never saw it cannot be told from a delayed delivery, and the 12-hour window plus the duplicate memory already cover the rest.
 4. Per-message forward secrecy (one-time prekeys or a ratchet). Daily epoch keys are done, see above.
 5. Stronger group keys (random salt, per-member keys).
 6. Include the ML-DSA key in the verified fingerprint. Partly done: the verify dialog shows and asks to compare its SHA-256. Still open: one combined fingerprint, the ML-DSA key in the PIN and QR code, and remembering which ML-DSA key a contact was verified with.
