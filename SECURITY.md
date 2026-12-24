@@ -46,4 +46,5 @@ leaked and replace it.
 - Bluetooth metadata is visible to nearby devices: contact names,
   public keys, room names, and padded packet sizes.
 - Messages with a clock more than 10 minutes ahead, or older than
-  12 hours, are rejected.
+  12 hours, are rejected. Messages pasted from another app are accepted for
+  40 hours and have no forward secrecy.
