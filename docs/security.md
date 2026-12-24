@@ -107,7 +107,8 @@ trial decryptions for a packet that is not for the phone.
 A direct message can be copied as `MC-MSG:` text and sent through another app such as
 WhatsApp; only the recipient's phone can open it. `MC-KEY:` text carries the signed
 public keys for contacts who never met over Bluetooth. A pasted message must be opened
-within 12 hours. The carrying app still sees who sent text to whom, and when.
+within 40 hours (radio packets: 12). It is encrypted to the long-term keys, so it has no
+forward secrecy. The carrying app still sees who sent text to whom, and when.
 
 ## Contacts and verification
 
@@ -129,8 +130,8 @@ the text is padded to 256, 512, 2048 or 4096 bytes before encryption. The
 unpadded `E2:`/`E4:` frames and the PBKDF2 `E:`/`E3:` frames remain readable.
 Older app versions cannot read `E5:`/`E6:` messages.
 
-If no passphrase is set, group messages are sent **unencrypted**. The app
-shows a warning.
+A passphrase is required. Without one the app sends no group message, and unencrypted
+group frames are ignored.
 
 ## Storage
 

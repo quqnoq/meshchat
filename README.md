@@ -35,7 +35,7 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 - **Signed messages:** every direct message is signed with the sender's identity key (ECDSA, SHA-256) inside the encrypted payload. The signature covers the packet ID, the recipient, the sender and the message, so messages cannot be forged, altered or redirected to another recipient
 - **Signed announcements and group messages:** a contact announcement (name, EC key and ML-KEM key) and every group message are signed with the sender's identity key and checked before they are accepted
 - **Fingerprint verification** (`VERIFY` / `UNVERIFY`): sender names are shown in green with a ✓ only after you verify the contact; unverified senders are shown in yellow
-- **Group rooms:** new passphrase-protected messages use Argon2id with a fresh random salt and AES-256-GCM; a ChaCha20-Poly1305 inner layer is on by default. Legacy PBKDF2 messages remain readable. Rooms without a passphrase are sent **unencrypted** and the app warns you
+- **Group rooms:** new passphrase-protected messages use Argon2id with a fresh random salt and AES-256-GCM; a ChaCha20-Poly1305 inner layer is on by default. Legacy PBKDF2 messages remain readable. A passphrase is required: without one nothing is sent to the room
 - Identity private keys (EC and ML-KEM) are wrapped with an Android Keystore AES-256-GCM key, preferring StrongBox where available; Android cloud backup is disabled
 - Contact directory forwarding is disabled by default; local chat history remains in memory and is not stored in a database
 - Background Bluetooth mesh service (`MeshService`) with a relay store for multi-hop forwarding of direct messages across paired devices
@@ -83,7 +83,7 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
    - type your friend's PIN (`XXXX-XXXX-XXXX`) in the dialog
    - type `/add XXXX-XXXX-XXXX` in the chat input. `/pin` shows your own PIN
 3. **Verify the contact.** Open the contact's verify dialog, compare the fingerprint with your friend over another channel (in person, ideally), then tap **VERIFY ✓**. Until then the name is shown in yellow and could be an impersonator.
-4. **Send messages.** Direct messages go to one contact and may be relayed over other paired phones. Group messages use a room name and passphrase; a room without a passphrase is sent **unencrypted**.
+4. **Send messages.** Direct messages go to one contact and may be relayed over other paired phones. Group messages use a room name and passphrase; without a passphrase nothing is sent.
 5. **Profile.** Tap your username to change it, or to set or remove a profile photo. The photo is stored only on your phone.
 6. **Menu.** Theme, accent color, language, delivery confirmation (✓✓), forward secrecy (daily keys), contact directory sharing and the send delay are set there.
 

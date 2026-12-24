@@ -114,7 +114,10 @@ object MeshCrypto {
     // outside this window; inside it, the dedupe cache rejects repeats.
     const val PKT_ID_LEN = 8
     private const val MAX_AGE_MS = 12L * 60 * 60 * 1000
+    const val DEFAULT_MAX_AGE_MS = MAX_AGE_MS
     private const val MAX_FUTURE_MS = 10L * 60 * 1000
+    // Messages carried by hand through another app may be opened this long after sending.
+    const val CARRY_MAX_AGE_MS = 40L * 60 * 60 * 1000
     private const val PUB_SIG_TAG = "meshchat-pub-v1"
     private const val GRP_SIG_TAG = "meshchat-grp-v2"
 
@@ -651,7 +654,8 @@ object MeshCrypto {
         kemPriv: MLKEMPrivateKeyParameters,
         myPubDer: ByteArray,
         kem1024Priv: MLKEMPrivateKeyParameters? = null,
-        pqKeyOf: (ByteArray) -> ByteArray? = { null }
+        pqKeyOf: (ByteArray) -> ByteArray? = { null },
+        maxAgeMs: Long = MAX_AGE_MS
     ): DirectMsg? {
         return try {
             val p = line.split("|")
@@ -765,7 +769,7 @@ object MeshCrypto {
             // The timestamp is authenticated by the signature: reject stale or future packets.
             val ts = bytesToLong(tsBytes)
             val now = System.currentTimeMillis()
-            if (ts > now + MAX_FUTURE_MS || ts < now - MAX_AGE_MS) return null
+            if (ts > now + MAX_FUTURE_MS || ts < now - maxAgeMs) return null
 
             DirectMsg(String(body, Charsets.UTF_8), senderDer)
         } catch (_: Exception) {
@@ -1363,16 +1367,19 @@ class Core private constructor(private val appCtx: Context) {
     // A packet is opened with the long-term keys first, then with each epoch key set.
     // A packet is not tagged with the key it was made for, so nothing about the
     // recipient is visible on the air.
-    private fun openAny(line: String): DirectMsg? {
+    private fun openAny(line: String, maxAgeMs: Long? = null): DirectMsg? {
+        val age = maxAgeMs ?: MeshCrypto.DEFAULT_MAX_AGE_MS
         MeshCrypto.open(
             line, ident.priv, ident.kemPriv, ident.pubDer, ident.kem1024Priv,
-            pqKeyOf = { pqKeyOf(b64(it)) }
+            pqKeyOf = { pqKeyOf(b64(it)) },
+            maxAgeMs = age
         )?.let { return it }
         val keys = synchronized(epochKeys) { epochKeys.toList() }
         for (k in keys.asReversed()) {
             MeshCrypto.open(
                 line, k.ecPriv, k.kemPriv, ident.pubDer, k.kem1024Priv,
-                pqKeyOf = { pqKeyOf(b64(it)) }
+                pqKeyOf = { pqKeyOf(b64(it)) },
+                maxAgeMs = age
             )?.let { return it }
         }
         return null
@@ -1692,7 +1699,7 @@ class Core private constructor(private val appCtx: Context) {
         prefs.edit().putString("group_name", clean).apply()
         say("[ok] Group: $clean", GREEN)
         if (pass.isEmpty()) {
-            say("[!] No passphrase: group messages are NOT encrypted", YEL)
+            say(NO_PASS_MSG, YEL)
         }
         return true
     }
@@ -1938,6 +1945,14 @@ class Core private constructor(private val appCtx: Context) {
         prefs.edit().putInt("jitter_level", safe).apply()
     }
 
+    // Pasted messages are valid longer than radio packets, so they need a longer memory.
+    private fun firstCarried(id: String): Boolean = synchronized(seenPersist) {
+        val seen = CarriedSeen(prefs.getStringSet("carried_ids", emptySet()).orEmpty())
+        val fresh = seen.add(id, System.currentTimeMillis() / HOUR_MS)
+        if (fresh) prefs.edit().putStringSet("carried_ids", seen.save()).apply()
+        fresh
+    }
+
     // ---------- copy and paste through another app (WhatsApp and the like) ----------
     // For a contact who is out of Bluetooth range. The text is the same signed and
     // encrypted packet as on the radio, so only the recipient's phone can open it.
@@ -1957,7 +1972,7 @@ class Core private constructor(private val appCtx: Context) {
             say("[!] Pesan terlalu panjang (maksimum $MAX_BYTES byte)", YEL)
             return null
         }
-        val wrapped = wrapDirect(recip, text) ?: return null
+        val wrapped = wrapDirect(recip, text, carried = true) ?: return null
         pushItem(ChatItem(kind = 2, who = "${label(recip)} (WA)", text = text, tag = GREEN))
         return TEXT_MSG_PREFIX + wrapped
     }
@@ -1979,13 +1994,17 @@ class Core private constructor(private val appCtx: Context) {
                 }
                 clip.contains(TEXT_MSG_PREFIX) -> {
                     val line = clip.substringAfter(TEXT_MSG_PREFIX).filterNot { it.isWhitespace() }
-                    val opened = if (line.length <= MAX_LINE_CHARS) openAny(line) else null
+                    val opened = if (line.length <= MAX_LINE_CHARS) {
+                        openAny(line, MeshCrypto.CARRY_MAX_AGE_MS)
+                    } else {
+                        null
+                    }
                     val rk = relayKey(line)
                     if (opened == null || rk == null) {
-                        say("[!] Tidak bisa dibuka: bukan untuk HP ini, sudah lewat 12 jam, atau teksnya terpotong", YEL)
+                        say("[!] Tidak bisa dibuka: bukan untuk HP ini, sudah lewat 40 jam, atau teksnya terpotong", YEL)
                         return
                     }
-                    if (!firstSeenIn(seenDirect, rk, DIRECT_SEEN_MAX)) {
+                    if (!firstCarried(rk) || !firstSeenIn(seenDirect, rk, DIRECT_SEEN_MAX)) {
                         say("[!] Pesan ini sudah pernah dibuka", YEL)
                         return
                     }
@@ -2210,6 +2229,10 @@ class Core private constructor(private val appCtx: Context) {
                 if (groupMode) {
                     val room = groupName
                     val pass = groupPass
+                    if (pass.isEmpty()) {
+                        say(NO_PASS_MSG, YEL)
+                        return@Thread
+                    }
                     // Sealing needs an encrypted room: the unlock code travels inside it.
                     val sealed = if (sealMode && pass.isNotEmpty()) MeshCrypto.seal(text) else null
                     sendGroupBody(room, pass, sealed?.body ?: text)
@@ -2318,7 +2341,7 @@ class Core private constructor(private val appCtx: Context) {
 
     // Encrypts a direct-message body for one contact. Returns null (after telling the
     // user why) when the contact's keys are missing or unsupported.
-    private fun wrapDirect(recip: String, body: String): String? {
+    private fun wrapDirect(recip: String, body: String, carried: Boolean = false): String? {
         val recipDer = ub(recip)
         if (recipDer.isEmpty()) {
             say("[!] Invalid recipient key", YEL)
@@ -2344,7 +2367,7 @@ class Core private constructor(private val appCtx: Context) {
             return null
         }
         // Forward secrecy: use the contact's current epoch keys when they are known and fresh.
-        val epoch = if (fsOn && recipientKeys.first) {
+        val epoch = if (!carried && fsOn && recipientKeys.first) {
             synchronized(contactEpoch) { contactEpoch[recip] }
                 ?.takeIf { EpochKeys.usable(it.created, System.currentTimeMillis()) }
         } else {
@@ -2582,11 +2605,6 @@ class Core private constructor(private val appCtx: Context) {
         } else if (body.startsWith("E:")) {
             if (pass.isEmpty()) return
             msgText = MeshCrypto.groupOpenLegacy(myRoom, pass, body.substring(2), double = false) ?: return rejected()
-        } else if (body.startsWith("P:")) {
-            if (pass.isNotEmpty()) return
-            val bytes = ub(body.substring(2))
-            if (bytes.isEmpty() || bytes.size > MAX_BYTES) return
-            msgText = String(bytes, Charsets.UTF_8)
         } else {
             return
         }
@@ -3196,6 +3214,8 @@ class Core private constructor(private val appCtx: Context) {
         private const val SEAL_MAP_MAX = 256
         // 4000 bytes of text, padded and encrypted, as a sealed body.
         private const val MAX_SEALED_BODY = 8000
+        private const val NO_PASS_MSG =
+            "[!] Isi frasa sandi grup dulu. Pesan grup wajib terenkripsi"
         private const val KEY_CARD_PREFIX = "MC-KEY:"
         private const val TEXT_MSG_PREFIX = "MC-MSG:"
         private const val MAX_FRAMES = 1000

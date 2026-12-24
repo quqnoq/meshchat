@@ -1991,6 +1991,11 @@ class MainActivity : Activity(), UiHook {
             core.say(I18n.needInput(core.lang), YEL)
             return
         }
+        // Checked here so the typed text stays in the box.
+        if (core.groupMode && core.groupPass.isEmpty() && !t.startsWith("/")) {
+            core.say("[!] Isi frasa sandi grup dulu. Pesan grup wajib terenkripsi", YEL)
+            return
+        }
         val tk = if (core.groupMode) null else selectedKey()
         setSendingState(true)
 
