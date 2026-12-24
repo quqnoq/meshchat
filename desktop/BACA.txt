@@ -1,0 +1,7 @@
+MeshChat PC
+
+1. Ekstrak seluruh folder ke flash disk.
+2. Klik dua kali "Buka MeshChat.bat".
+
+File meshchat-data.bin berisi kunci Anda. Jangan dihapus dan jangan dibagikan.
+Pakai hanya di komputer yang Anda percaya.

@@ -102,6 +102,14 @@ keys that have since been deleted. What it does not give:
 Cost: one more EPOCH announcement per connection (about 8 KB), and up to two extra
 trial decryptions for a packet that is not for the phone.
 
+## Messages through another app
+
+A direct message can be copied as `MC-MSG:` text and sent through another app such as
+WhatsApp; only the recipient's phone can open it. `MC-KEY:` text carries the signed
+public keys for contacts who never met over Bluetooth. A pasted message must be opened
+within 40 hours (radio packets: 12). It is encrypted to the long-term keys, so it has no
+forward secrecy. The carrying app still sees who sent text to whom, and when.
+
 ## Contacts and verification
 
 Devices announce themselves with a `PUB` frame: name, EC public key, ML-KEM
@@ -122,8 +130,8 @@ the text is padded to 256, 512, 2048 or 4096 bytes before encryption. The
 unpadded `E2:`/`E4:` frames and the PBKDF2 `E:`/`E3:` frames remain readable.
 Older app versions cannot read `E5:`/`E6:` messages.
 
-If no passphrase is set, group messages are sent **unencrypted**. The app
-shows a warning.
+A passphrase is required. Without one the app sends no group message, and unencrypted
+group frames are ignored.
 
 ## Storage
 
@@ -166,6 +174,8 @@ shows a warning.
   HMAC-Streebog-256 inside AES-GCM, for group messages and for direct messages
   to contacts that announced support. It is a custom composition that has not
   been reviewed, and it adds nothing against weak passphrases or stolen keys.
+- **A PIN is not verification.** Adding a contact by PIN or QR code does not mark it
+  verified. Compare both fingerprints in the verify dialog first.
 - **First-contact trust.** Unverified contacts can be impersonated.
 - **Replay.** Direct and group messages carry a signed timestamp and are refused
   outside a 12-hour window (10 minutes into the future). Inside that window the
@@ -197,6 +207,10 @@ shows a warning.
   and a half to catch up on, not half a minute). A flooder in
   radio range can still slow delivery to you, but can no longer make the phone
   decrypt without limit.
+- **Group flooding.** A group frame already shown is dropped before any costly work.
+  Key derivation is limited to a burst of 32 and then 1 every 2 seconds per peer, and a
+  burst of 64 and then 1 a second in total. A frame that failed to open is not tried
+  again until the app is restarted. Under a flood, real group messages arrive later.
 - **Connection handling.** Lines are read with a hard length limit, a watchdog
   closes any exchange that runs longer than 60 seconds or in which one single
   line takes more than 15 seconds to arrive once its first character has come

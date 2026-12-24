@@ -1,0 +1,35 @@
+name: Build MeshChat PC
+on: [workflow_dispatch, push]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Test and build
+        run: gradle -p desktop test installDist
+      - name: Assemble portable folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory MeshChat-PC | Out-Null
+          jlink --add-modules java.base,java.desktop,java.logging,jdk.crypto.ec --strip-debug --no-header-files --no-man-pages --output MeshChat-PC/runtime
+          Copy-Item -Recurse desktop/build/install/MeshChat-PC/lib MeshChat-PC/lib
+          Copy-Item "desktop/Buka MeshChat.bat", desktop/BACA.txt MeshChat-PC
+      - name: Check the portable folder runs
+        shell: pwsh
+        working-directory: MeshChat-PC
+        run: |
+          .\runtime\bin\java.exe -cp "lib\*" com.example.meshchat.desktop.MainKt --selftest
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeshChat-PC
+          path: MeshChat-PC

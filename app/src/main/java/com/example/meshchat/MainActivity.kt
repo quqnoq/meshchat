@@ -1046,6 +1046,19 @@ class MainActivity : Activity(), UiHook {
             isFocusable = true
             setOnClickListener { send() }
         }
+        // Long distance: the MeshChat logo opens copy and paste through WhatsApp.
+        val waIv = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            contentDescription = "Kirim jarak jauh lewat WA"
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { waDialog() }
+        }
+        val waLp = LinearLayout.LayoutParams(dp(44), dp(44))
+        waLp.leftMargin = dp(8)
+        inputBar.addView(waIv, waLp)
+
         val sendLp = LinearLayout.LayoutParams(dp(44), dp(44))
         sendLp.leftMargin = dp(8)
         inputBar.addView(sendTv, sendLp)
@@ -1243,6 +1256,9 @@ class MainActivity : Activity(), UiHook {
         val pinIndex = menuItems.size
         menuItems.add("PIN")
 
+        val waIndex = menuItems.size
+        menuItems.add(if (l == Lang.ID) "Pesan lewat WA (salin/tempel)" else "Copy/paste messages (WhatsApp)")
+
         // One color per group of settings, so the list is easy to scan.
         val t = theme()
         val blue = 0xFF4FC3F7.toInt()
@@ -1274,7 +1290,9 @@ class MainActivity : Activity(), UiHook {
                 }
             ))
             .setAdapter(colorMenuAdapter(menuItems, menuColors)) { _, which ->
-                if (which == pinIndex) {
+                if (which == waIndex) {
+                    waDialog()
+                } else if (which == pinIndex) {
                     pinDialog()
                 } else if (which == sealIndex) {
                     core.updateSealMode(!core.sealMode)
@@ -1380,6 +1398,57 @@ class MainActivity : Activity(), UiHook {
             }
             .show()
         styleListDialog(activeDialog)
+    }
+
+    // ---------- copy and paste through WhatsApp ----------
+
+    private fun waDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val items = arrayOf(
+            "1. Salin kunci saya",
+            "2. Kunci pesan di kotak teks, lalu salin",
+            "3. Tempel dari WA"
+        )
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setCustomTitle(dialogTitle("Jarak jauh (lewat WA)"))
+            .setItems(items) { _, i ->
+                when (i) {
+                    0 -> Thread {
+                        val card = core.exportKeyCard()
+                        runOnUiThread { copyForSharing(card) }
+                    }.start()
+                    1 -> {
+                        val text = msg.text.toString().trim().take(MAX_MSG_LEN)
+                        val key = if (core.groupMode) null else selectedKey()
+                        if (text.isEmpty() || key == null) {
+                            core.say("[!] Pilih kontak (mode kontak) dan tulis pesannya dulu", YEL)
+                        } else {
+                            Thread {
+                                val out = core.exportMessage(text, key)
+                                if (out != null) runOnUiThread {
+                                    copyForSharing(out)
+                                    msg.text.clear()
+                                }
+                            }.start()
+                        }
+                    }
+                    else -> {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+                        Thread { core.importText(clip) }.start()
+                    }
+                }
+            }
+            .show()
+        styleListDialog(activeDialog)
+    }
+
+    // Public keys and encrypted text only, so the clipboard is not wiped.
+    private fun copyForSharing(value: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("meshchat", value))
+        core.say("[ok] Disalin. Tempel di WA", GREEN)
     }
 
     // ---------- colored dialogs ----------
@@ -1842,7 +1911,7 @@ class MainActivity : Activity(), UiHook {
         activeDialog = AlertDialog.Builder(this)
             .setTitle(nm)
             .setMessage(
-                "Fingerprint:\n${fpFull(ub(k))}\n\nSelf:\n${fpFull(core.ident.bundle)}\n\n" +
+                "Fingerprint:\n${fpEc(ub(k))}\n\nSelf:\n${fpFull(core.ident.bundle)}\n\n" +
                     "Post-quantum key (ML-DSA, SHA-256):\n$pqPeer\n\n" +
                     "Self:\n${fpPq(core.ident.pqPub)}$pqNote\n\n" +
                     "Compare both values with what your contact's phone shows under \"Self\".\n\n" +
@@ -1920,6 +1989,11 @@ class MainActivity : Activity(), UiHook {
         val t = msg.text.toString().trim().take(MAX_MSG_LEN)
         if (t.isEmpty()) {
             core.say(I18n.needInput(core.lang), YEL)
+            return
+        }
+        // Checked here so the typed text stays in the box.
+        if (core.groupMode && core.groupPass.isEmpty() && !t.startsWith("/")) {
+            core.say("[!] Isi frasa sandi grup dulu. Pesan grup wajib terenkripsi", YEL)
             return
         }
         val tk = if (core.groupMode) null else selectedKey()
