@@ -20,7 +20,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory MeshChat-PC | Out-Null
-          jlink --add-modules java.base,java.desktop,jdk.crypto.ec --strip-debug --no-header-files --no-man-pages --output MeshChat-PC/runtime
+          jlink --add-modules java.base,java.desktop,java.logging,jdk.crypto.ec --strip-debug --no-header-files --no-man-pages --output MeshChat-PC/runtime
           Copy-Item -Recurse desktop/build/install/MeshChat-PC/lib MeshChat-PC/lib
           Copy-Item "desktop/Buka MeshChat.bat", desktop/BACA.txt MeshChat-PC
       - name: Check the portable folder runs
