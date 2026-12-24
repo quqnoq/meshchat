@@ -1104,6 +1104,13 @@ class Core private constructor(private val appCtx: Context) {
 
     private fun firstSeenGroup(line: String): Boolean = firstSeenIn(seenGroup, line, DIRECT_SEEN_MAX)
 
+    private fun alreadySeenGroup(line: String): Boolean {
+        val id = b64(MessageDigest.getInstance("SHA-256").digest(line.toByteArray(Charsets.UTF_8)))
+        return synchronized(seenGroup) { id in seenGroup }
+    }
+
+    private val groupGate = GroupGate()
+
     @Volatile
     var lastMsg: String = ""
 
@@ -2456,6 +2463,8 @@ class Core private constructor(private val appCtx: Context) {
         val myRoom = groupName
         val pass = groupPass
         if (room != myRoom) return
+        // Peers offer the same frame again on every connection: stop before the costly work.
+        if (alreadySeenGroup(line)) return
 
         // The sender must prove possession of the EC key they claim.
         val senderDer = ub(senderKey)
@@ -2469,24 +2478,38 @@ class Core private constructor(private val appCtx: Context) {
         val signed = MeshCrypto.grpSigInput(senderDer, room, body, ts)
         if (!PqSign.accepts(pqKeyOf(senderKey), signed, pqSig)) return
 
+        // Every encrypted body costs a slow key derivation.
+        var gateId: String? = null
+        if (body.startsWith("E")) {
+            if (pass.isEmpty()) return
+            val id = b64(
+                MessageDigest.getInstance("SHA-256")
+                    .digest("$pass\u0000$line".toByteArray(Charsets.UTF_8))
+            )
+            if (!groupGate.admit(openPeer.get() ?: "?", id)) return
+            gateId = id
+        }
+        // Reached with null only when the key does not open the body.
+        fun rejected() { gateId?.let { groupGate.failed(it) } }
+
         val msgText: String
         if (body.startsWith("E6:") || body.startsWith("E5:")) {
             if (pass.isEmpty()) return
             msgText = MeshCrypto.groupOpenArgon2(
                 myRoom, pass, body.substring(3), double = body.startsWith("E6:"), padded = true
-            ) ?: return
+            ) ?: return rejected()
         } else if (body.startsWith("E4:")) {
             if (pass.isEmpty()) return
-            msgText = MeshCrypto.groupOpenArgon2(myRoom, pass, body.substring(3), double = true) ?: return
+            msgText = MeshCrypto.groupOpenArgon2(myRoom, pass, body.substring(3), double = true) ?: return rejected()
         } else if (body.startsWith("E2:")) {
             if (pass.isEmpty()) return
-            msgText = MeshCrypto.groupOpenArgon2(myRoom, pass, body.substring(3), double = false) ?: return
+            msgText = MeshCrypto.groupOpenArgon2(myRoom, pass, body.substring(3), double = false) ?: return rejected()
         } else if (body.startsWith("E3:")) {
             if (pass.isEmpty()) return
-            msgText = MeshCrypto.groupOpenLegacy(myRoom, pass, body.substring(3), double = true) ?: return
+            msgText = MeshCrypto.groupOpenLegacy(myRoom, pass, body.substring(3), double = true) ?: return rejected()
         } else if (body.startsWith("E:")) {
             if (pass.isEmpty()) return
-            msgText = MeshCrypto.groupOpenLegacy(myRoom, pass, body.substring(2), double = false) ?: return
+            msgText = MeshCrypto.groupOpenLegacy(myRoom, pass, body.substring(2), double = false) ?: return rejected()
         } else if (body.startsWith("P:")) {
             if (pass.isNotEmpty()) return
             val bytes = ub(body.substring(2))
