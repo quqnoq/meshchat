@@ -1911,7 +1911,7 @@ class MainActivity : Activity(), UiHook {
         activeDialog = AlertDialog.Builder(this)
             .setTitle(nm)
             .setMessage(
-                "Fingerprint:\n${fpFull(ub(k))}\n\nSelf:\n${fpFull(core.ident.bundle)}\n\n" +
+                "Fingerprint:\n${fpEc(ub(k))}\n\nSelf:\n${fpFull(core.ident.bundle)}\n\n" +
                     "Post-quantum key (ML-DSA, SHA-256):\n$pqPeer\n\n" +
                     "Self:\n${fpPq(core.ident.pqPub)}$pqNote\n\n" +
                     "Compare both values with what your contact's phone shows under \"Self\".\n\n" +
