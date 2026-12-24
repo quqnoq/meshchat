@@ -8,7 +8,6 @@ val APP_UUID: UUID = UUID.fromString("7d1c4a5e-8b2f-4e61-9a3d-5c0f2b6e1a90")
 const val SECURE_SCREEN = true
 const val LOCK_AFTER_MS = 15_000L
 const val REQ_UNLOCK = 2001
-const val MIN_GROUP_PASS = 6
 const val MAX_BYTES = 4000
 
 const val BG = 0xFF0B0F0C.toInt()
@@ -157,16 +156,6 @@ object I18n {
         else -> "Offline Bluetooth Mesh • Encrypted"
     }
 
-    fun groupSummary(l: Lang, name: String, hasPass: Boolean): String {
-        val lockMark = if (hasPass) "🔒" else "🔓"
-        return when (l) {
-            Lang.ID -> "$lockMark Grup: $name"
-            Lang.RU -> "$lockMark Группа: $name"
-            Lang.DE -> "$lockMark Gruppe: $name"
-            else -> "$lockMark Group: $name"
-        }
-    }
-
     fun msgHint(l: Lang): String = when (l) {
         Lang.ID -> "Pesan terenkripsi"
         Lang.RU -> "Зашифрованное сообщение"
@@ -209,13 +198,6 @@ object I18n {
         else -> "Send"
     }
 
-    fun modeGroup(l: Lang): String = when (l) {
-        Lang.ID -> "Mode Grup"
-        Lang.RU -> "Режим группы"
-        Lang.DE -> "Gruppenmodus"
-        else -> "Group Mode"
-    }
-
     fun modeContact(l: Lang): String = when (l) {
         Lang.ID -> "Mode Kontak"
         Lang.RU -> "Режим контакта"
@@ -223,8 +205,8 @@ object I18n {
         else -> "Contact Mode"
     }
 
-    fun actionBtn(l: Lang, groupMode: Boolean): String =
-        if (groupMode) "[ ${modeGroup(l)} ]" else when (l) {
+    fun actionBtn(l: Lang): String =
+        when (l) {
             Lang.ID -> "[ Verifikasi Kunci ]"
             Lang.RU -> "[ Проверить ключ ]"
             Lang.DE -> "[ Schlüssel prüfen ]"
