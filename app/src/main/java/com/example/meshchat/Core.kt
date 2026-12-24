@@ -1972,7 +1972,7 @@ class Core private constructor(private val appCtx: Context) {
                     val key = lines.firstOrNull { it.startsWith("PUB|") }?.split("|")?.getOrNull(2)
                     lines.forEach { onWireLine(it) }
                     if (key != null && synchronized(contacts) { key in contacts }) {
-                        say("[ok] Kontak: ${label(key)}. Cocokkan sidik jarinya lewat telepon", GREEN)
+                        say("[ok] Kontak: ${label(key)}. PIN: ${pinOf(ub(key))}. Cocokkan lewat telepon, lalu ketik /add PIN", GREEN)
                     } else {
                         say("[!] Kunci tidak bisa dibaca. Salin seluruh teksnya", YEL)
                     }
