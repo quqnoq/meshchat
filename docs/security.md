@@ -197,6 +197,10 @@ shows a warning.
   and a half to catch up on, not half a minute). A flooder in
   radio range can still slow delivery to you, but can no longer make the phone
   decrypt without limit.
+- **Group flooding.** A group frame already shown is dropped before any costly work.
+  Key derivation is limited to a burst of 32 and then 1 every 2 seconds per peer, and a
+  burst of 64 and then 1 a second in total. A frame that failed to open is not tried
+  again until the app is restarted. Under a flood, real group messages arrive later.
 - **Connection handling.** Lines are read with a hard length limit, a watchdog
   closes any exchange that runs longer than 60 seconds or in which one single
   line takes more than 15 seconds to arrive once its first character has come
