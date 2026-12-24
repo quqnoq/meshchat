@@ -1877,6 +1877,7 @@ class Core private constructor(private val appCtx: Context) {
                     return@Thread
                 }
 
+                val recip = targetKey ?: return@Thread
                 val sealed = if (sealMode) MeshCrypto.seal(text) else null
                 // Plain direct messages appear immediately (with a "..." mark) while the
                 // slow encryption runs; sealed ones keep the old order.
