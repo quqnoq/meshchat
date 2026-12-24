@@ -1931,6 +1931,74 @@ class Core private constructor(private val appCtx: Context) {
         prefs.edit().putInt("jitter_level", safe).apply()
     }
 
+    // ---------- copy and paste through another app (WhatsApp and the like) ----------
+    // For a contact who is out of Bluetooth range. The text is the same signed and
+    // encrypted packet as on the radio, so only the recipient's phone can open it.
+
+    // My public keys and name. The other phone pastes this to add me as a contact.
+    fun exportKeyCard(): String {
+        val frames = announceFrames().lines().filter {
+            it.startsWith("PUB|") || it.startsWith("PUB2|") || it.startsWith("PUB3|") ||
+                (it.startsWith("CAP|") && it.contains("|gost|"))
+        }
+        return KEY_CARD_PREFIX + b64(frames.joinToString("\n").toByteArray(Charsets.UTF_8))
+    }
+
+    // Returns the text to copy, or null (after telling the user why).
+    fun exportMessage(text: String, recip: String): String? {
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
+            say("[!] Pesan terlalu panjang (maksimum $MAX_BYTES byte)", YEL)
+            return null
+        }
+        val wrapped = wrapDirect(recip, text) ?: return null
+        pushItem(ChatItem(kind = 2, who = "${label(recip)} (WA)", text = text, tag = GREEN))
+        return TEXT_MSG_PREFIX + wrapped
+    }
+
+    fun importText(clip: String) {
+        try {
+            when {
+                clip.contains(KEY_CARD_PREFIX) -> {
+                    val data = clip.substringAfter(KEY_CARD_PREFIX).filterNot { it.isWhitespace() }
+                    val lines = String(ub(data), Charsets.UTF_8).lines()
+                        .filter { it.startsWith("PUB") || it.startsWith("CAP|") }
+                    val key = lines.firstOrNull { it.startsWith("PUB|") }?.split("|")?.getOrNull(2)
+                    lines.forEach { onWireLine(it) }
+                    if (key != null && synchronized(contacts) { key in contacts }) {
+                        say("[ok] Kontak: ${label(key)}. Cocokkan sidik jarinya lewat telepon", GREEN)
+                    } else {
+                        say("[!] Kunci tidak bisa dibaca. Salin seluruh teksnya", YEL)
+                    }
+                }
+                clip.contains(TEXT_MSG_PREFIX) -> {
+                    val line = clip.substringAfter(TEXT_MSG_PREFIX).filterNot { it.isWhitespace() }
+                    val opened = if (line.length <= MAX_LINE_CHARS) openAny(line) else null
+                    val rk = relayKey(line)
+                    if (opened == null || rk == null) {
+                        say("[!] Tidak bisa dibuka: bukan untuk HP ini, sudah lewat 12 jam, atau teksnya terpotong", YEL)
+                        return
+                    }
+                    if (!firstSeenIn(seenDirect, rk, DIRECT_SEEN_MAX)) {
+                        say("[!] Pesan ini sudah pernah dibuka", YEL)
+                        return
+                    }
+                    val senderKey = b64(opened.senderDer)
+                    lastMsg = opened.text
+                    val isVer = synchronized(verified) { senderKey in verified }
+                    pushItem(
+                        ChatItem(
+                            kind = 1, who = "${label(senderKey)} (WA)", text = opened.text,
+                            tag = if (isVer) GREEN else YEL
+                        )
+                    )
+                }
+                else -> say("[!] Salin dulu teks MeshChat dari WA", YEL)
+            }
+        } catch (_: Exception) {
+            say("[!] Teks tidak bisa dibaca", YEL)
+        }
+    }
+
     // ---------- PIN ----------
 
     // Chat commands "/pin" and "/add XXXX-XXXX-XXXX". True = do not send the text.
@@ -3101,6 +3169,8 @@ class Core private constructor(private val appCtx: Context) {
         private const val SEAL_MAP_MAX = 256
         // 4000 bytes of text, padded and encrypted, as a sealed body.
         private const val MAX_SEALED_BODY = 8000
+        private const val KEY_CARD_PREFIX = "MC-KEY:"
+        private const val TEXT_MSG_PREFIX = "MC-MSG:"
         private const val MAX_FRAMES = 1000
         private const val DIRECT_SEEN_MAX = 2048
         private const val HOUR_MS = 60L * 60 * 1000

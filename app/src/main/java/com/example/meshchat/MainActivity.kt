@@ -1243,6 +1243,9 @@ class MainActivity : Activity(), UiHook {
         val pinIndex = menuItems.size
         menuItems.add("PIN")
 
+        val waIndex = menuItems.size
+        menuItems.add(if (l == Lang.ID) "Pesan lewat WA (salin/tempel)" else "Copy/paste messages (WhatsApp)")
+
         // One color per group of settings, so the list is easy to scan.
         val t = theme()
         val blue = 0xFF4FC3F7.toInt()
@@ -1274,7 +1277,9 @@ class MainActivity : Activity(), UiHook {
                 }
             ))
             .setAdapter(colorMenuAdapter(menuItems, menuColors)) { _, which ->
-                if (which == pinIndex) {
+                if (which == waIndex) {
+                    waDialog()
+                } else if (which == pinIndex) {
                     pinDialog()
                 } else if (which == sealIndex) {
                     core.updateSealMode(!core.sealMode)
@@ -1380,6 +1385,56 @@ class MainActivity : Activity(), UiHook {
             }
             .show()
         styleListDialog(activeDialog)
+    }
+
+    // ---------- copy and paste through WhatsApp ----------
+
+    private fun waDialog() {
+        if (locked || isFinishing || isDestroyed) return
+        val items = arrayOf(
+            "1. Salin kunci saya",
+            "2. Kunci pesan di kotak teks, lalu salin",
+            "3. Tempel dari WA"
+        )
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("Lewat WA")
+            .setItems(items) { _, i ->
+                when (i) {
+                    0 -> Thread {
+                        val card = core.exportKeyCard()
+                        runOnUiThread { copyForSharing(card) }
+                    }.start()
+                    1 -> {
+                        val text = msg.text.toString().trim().take(MAX_MSG_LEN)
+                        val key = if (core.groupMode) null else selectedKey()
+                        if (text.isEmpty() || key == null) {
+                            core.say("[!] Pilih kontak (mode kontak) dan tulis pesannya dulu", YEL)
+                        } else {
+                            Thread {
+                                val out = core.exportMessage(text, key)
+                                if (out != null) runOnUiThread {
+                                    copyForSharing(out)
+                                    msg.text.clear()
+                                }
+                            }.start()
+                        }
+                    }
+                    else -> {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+                        Thread { core.importText(clip) }.start()
+                    }
+                }
+            }
+            .show()
+    }
+
+    // Public keys and encrypted text only, so the clipboard is not wiped.
+    private fun copyForSharing(value: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("meshchat", value))
+        core.say("[ok] Disalin. Tempel di WA", GREEN)
     }
 
     // ---------- colored dialogs ----------
