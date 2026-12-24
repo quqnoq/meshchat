@@ -1972,7 +1972,7 @@ class Core private constructor(private val appCtx: Context) {
                     val key = lines.firstOrNull { it.startsWith("PUB|") }?.split("|")?.getOrNull(2)
                     lines.forEach { onWireLine(it) }
                     if (key != null && synchronized(contacts) { key in contacts }) {
-                        say("[ok] Kontak: ${label(key)}. PIN: ${pinOf(ub(key))}. Cocokkan lewat telepon, lalu ketik /add PIN", GREEN)
+                        say("[ok] Kontak: ${label(key)}. PIN: ${pinOf(ub(key))}. Lalu buka verifikasi kontak dan cocokkan kedua sidik jari", GREEN)
                     } else {
                         say("[!] Kunci tidak bisa dibaca. Salin seluruh teksnya", YEL)
                     }
@@ -2024,13 +2024,18 @@ class Core private constructor(private val appCtx: Context) {
                 if (key == null) {
                     Thread { connectByPin(want) }.start()
                 } else {
-                    setVerified(key, true)
-                    say("[ok] Terverifikasi: ${label(key)}", GREEN)
+                    sayFound(key)
                 }
             }
             else -> return false
         }
         return true
+    }
+
+    // A matching PIN only finds the contact. It is short and does not cover the ML-DSA key,
+    // so the ✓ is given only in the verify dialog, after both fingerprints were compared.
+    private fun sayFound(key: String) {
+        say("[ok] Kontak: ${label(key)}. Buka verifikasi kontak dan cocokkan kedua sidik jari", GREEN)
     }
 
     // ---------- PIN connect ----------
@@ -2167,8 +2172,7 @@ class Core private constructor(private val appCtx: Context) {
                     // Only the peer's own key counts, never a forwarded contact.
                     if (cleanPin(pinOf(ub(peer))) == want && synchronized(contacts) { peer in contacts }) {
                         rememberPinPeer(dev.address)
-                        setVerified(peer, true)
-                        say("[ok] Tersambung: ${label(peer)}", GREEN)
+                        sayFound(peer)
                         return
                     }
                     wrongPeer.add(dev.address)
