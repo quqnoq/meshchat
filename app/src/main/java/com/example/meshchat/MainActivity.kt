@@ -1046,6 +1046,19 @@ class MainActivity : Activity(), UiHook {
             isFocusable = true
             setOnClickListener { send() }
         }
+        // Long distance: the MeshChat logo opens copy and paste through WhatsApp.
+        val waIv = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            contentDescription = "Kirim jarak jauh lewat WA"
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { waDialog() }
+        }
+        val waLp = LinearLayout.LayoutParams(dp(44), dp(44))
+        waLp.leftMargin = dp(8)
+        inputBar.addView(waIv, waLp)
+
         val sendLp = LinearLayout.LayoutParams(dp(44), dp(44))
         sendLp.leftMargin = dp(8)
         inputBar.addView(sendTv, sendLp)
@@ -1398,7 +1411,7 @@ class MainActivity : Activity(), UiHook {
         )
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle("Lewat WA")
+            .setCustomTitle(dialogTitle("Jarak jauh (lewat WA)"))
             .setItems(items) { _, i ->
                 when (i) {
                     0 -> Thread {
@@ -1428,6 +1441,7 @@ class MainActivity : Activity(), UiHook {
                 }
             }
             .show()
+        styleListDialog(activeDialog)
     }
 
     // Public keys and encrypted text only, so the clipboard is not wiped.
