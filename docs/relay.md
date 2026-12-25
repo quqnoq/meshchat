@@ -25,7 +25,6 @@ A ──bluetooth──> B ──bluetooth──> C
 | `PUB` | Own name and public keys, signed |
 | `PUB` | Every contact already known, with its original signature |
 | direct packet | Every packet in the relay queue whose TTL is above 0 |
-| `GRP` | Group messages this device sent itself |
 
 Because known contacts are passed on, devices learn about contacts of
 contacts without meeting them.
@@ -53,13 +52,6 @@ Relays see only ciphertext. Nothing in a packet names the sender or the
 recipient, so a relay cannot tell who is talking to whom. Relays cannot
 verify signatures either, so they forward any well-formed packet.
 
-## Group messages are not relayed
-
-Group frames (`GRP`) are signed and checked, and shown if the room and
-passphrase match. But a received group frame is **not** added to the relay
-queue. A group message therefore reaches only the devices directly connected
-to the sender, not devices further away.
-
 ## Limits in the current code
 
 | Limit | Value |
@@ -68,7 +60,6 @@ to the sender, not devices further away.
 | Relay queue age | 13 hours, then the packet is dropped and no longer offered |
 | Hop limit (TTL) | default 6, maximum 16 |
 | Duplicate memory, direct messages | 2048 entries |
-| Duplicate memory, group messages | 2048 entries |
 | New packets opened (decryption attempts), all peers together | burst of 128, then 4 per second |
 | New packets opened, per peer address | burst of 64, then 2 per second |
 | Incoming connections per peer | 40 per 60 seconds |
@@ -89,7 +80,6 @@ SHA-256 of each packet and the hour it was seen are saved, for 13 hours.
 ## Not implemented yet
 
 - Authenticated TTL (a relay can change it) and longer packet IDs
-- Relaying of group messages
 - Keeping the queue across restarts
 
 See [security.md](security.md) for the risks these gaps create.
