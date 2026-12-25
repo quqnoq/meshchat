@@ -1611,6 +1611,39 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    // Text shared from another app, waiting for the app to be unlocked.
+    @Volatile
+    var pendingShare: String? = null
+
+    fun isCarriedText(text: String): Boolean =
+        text.contains(KEY_CARD_PREFIX) || text.contains(TEXT_MSG_PREFIX)
+
+    // ML-DSA key hashes read from QR codes, saved as "pin|hash".
+    private fun expectedPq(pin: String): String? =
+        prefs.getStringSet("pq_expected", emptySet()).orEmpty()
+            .firstOrNull { it.startsWith("$pin|") }?.substringAfter('|')
+
+    // A scanned code says which ML-DSA key belongs to a PIN. A different key that
+    // was stored earlier is removed, and so is the contact's verified mark.
+    fun expectPqKey(pin: String, hash: String) {
+        val want = cleanPin(pin)
+        val wrong = synchronized(contacts) {
+            val others = prefs.getStringSet("pq_expected", emptySet()).orEmpty()
+                .filterNot { it.startsWith("$want|") }
+            prefs.edit().putStringSet("pq_expected", HashSet(others + "$want|$hash")).apply()
+            val bad = pqFrames.keys.filter {
+                cleanPin(pinOf(ub(it))) == want && QrCode.pqHash(ub(pqFrames.getValue(it).split("|")[3])) != hash
+            }
+            bad.forEach { pqFrames.remove(it) }
+            if (bad.isNotEmpty()) prefs.edit().putStringSet("saved_pq", HashSet(pqFrames.values)).apply()
+            bad
+        }
+        for (key in wrong) {
+            setVerified(key, false)
+            say("[!] Kunci ML-DSA ${label(key)} tidak cocok dengan kode QR, sudah dihapus. Verifikasi ulang", YEL)
+        }
+    }
+
     // PUB3|name|ecKey|mlDsaKey|ecdsaSignature|mlDsaSignature
     private fun learnPqKey(line: String, p: List<String>) {
         val name = p[1]
@@ -1623,6 +1656,11 @@ class Core private constructor(private val appCtx: Context) {
         val data = MeshCrypto.pubPqSigInput(name, ecDer, pqPub)
         if (!MeshCrypto.verifyPubPq(ecDer, data, ub(p[4]))) return
         if (!PqSign.verify(pqPub, data, ub(p[5]))) return
+        val expected = expectedPq(cleanPin(pinOf(ecDer)))
+        if (expected != null && expected != QrCode.pqHash(pqPub)) {
+            say("[!] Kunci ML-DSA $name tidak cocok dengan kode QR, ditolak", YEL)
+            return
+        }
         synchronized(contacts) {
             if (key !in contacts || key in pqFrames) return
             pqFrames[key] = line

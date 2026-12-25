@@ -35,7 +35,7 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 - **Signed messages:** every direct message is signed with the sender's identity key (ECDSA, SHA-256) inside the encrypted payload. The signature covers the packet ID, the recipient, the sender and the message, so messages cannot be forged, altered or redirected to another recipient
 - **Signed announcements:** a contact announcement (name, EC key and ML-KEM key) is signed with the sender's identity key and checked before it is accepted
 - **Fingerprint verification** (`VERIFY` / `UNVERIFY`): sender names are shown in green with a ✓ only after you verify the contact; unverified senders are shown in yellow
-- **Copy and paste:** for contacts out of Bluetooth range, an encrypted message can be copied and sent through another app such as WhatsApp
+- **Copy and paste:** for contacts out of Bluetooth range, an encrypted message can be copied and sent through another app such as WhatsApp. To open one, share it to MeshChat, or copy it and open MeshChat
 - **Recovery phrase:** identity keys can be created from a 12-word BIP-39 phrase and restored on another phone
 - Identity private keys (EC and ML-KEM) are wrapped with an Android Keystore AES-256-GCM key, preferring StrongBox where available; Android cloud backup is disabled
 - Contact directory forwarding is disabled by default; local chat history remains in memory and is not stored in a database

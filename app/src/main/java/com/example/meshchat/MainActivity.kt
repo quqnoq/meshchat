@@ -100,7 +100,6 @@ class MainActivity : Activity(), UiHook {
         private const val REQ_PERMS = 1
         private const val REQ_PIN_PERMS = 7301
         private const val REQ_SCAN = 7302
-        private const val QR_PREFIX = "meshchat:"
         private const val REQ_PHOTO = 2002
         private const val AVATAR_PX = 256
         private const val MAX_BUBBLES = 300
@@ -266,6 +265,7 @@ class MainActivity : Activity(), UiHook {
         rebuildChat()
         core.clearUnread()
         boot()
+        openShared()
     }
 
     fun requestUnlock() {
@@ -342,7 +342,38 @@ class MainActivity : Activity(), UiHook {
             }
             core.clearUnread()
             boot()
+            openShared()
         }
+    }
+
+    private fun openShared() {
+        if (locked) return
+        val text = core.pendingShare ?: return
+        core.pendingShare = null
+        offeredClip = text.hashCode()
+        Thread { core.importText(text) }.start()
+    }
+
+    // Offers to open a MeshChat text that was copied in another app. The clipboard
+    // can only be read while this app has focus.
+    private var offeredClip = 0
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus || locked || isFinishing || isDestroyed) return
+        if (activeDialog?.isShowing == true) return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        // "meshchat" is the label of text this app copied itself.
+        if (cm.primaryClipDescription?.label == "meshchat") return
+        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: return
+        if (!core.isCarriedText(text) || text.hashCode() == offeredClip) return
+        offeredClip = text.hashCode()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("MeshChat")
+            .setMessage("Ada teks MeshChat yang disalin. Buka sekarang?")
+            .setPositiveButton("BUKA") { _, _ -> Thread { core.importText(text) }.start() }
+            .setNegativeButton("NANTI", null)
+            .show()
     }
 
     override fun onPause() {
@@ -1548,7 +1579,7 @@ class MainActivity : Activity(), UiHook {
             setPadding(dp(20), dp(12), dp(20), dp(6))
         }
         box.addView(ImageView(this).apply {
-            setImageBitmap(qrBitmap(QR_PREFIX + pin, dp(220)))
+            setImageBitmap(qrBitmap(QrCode.build(pin, core.ident.pqPub), dp(220)))
             contentDescription = "Kode QR PIN saya"
         })
         box.addView(TextView(this).apply {
@@ -1610,11 +1641,13 @@ class MainActivity : Activity(), UiHook {
     }
 
     private fun addByQr(code: String) {
-        val pin = code.removePrefix(QR_PREFIX)
-        if (!code.startsWith(QR_PREFIX) || cleanPin(pin).length != 12) {
+        val parsed = QrCode.parse(code)
+        if (parsed == null) {
             core.say("[!] Itu bukan kode MeshChat", YEL)
             return
         }
+        val (pin, pqHash) = parsed
+        if (pqHash != null) core.expectPqKey(pin, pqHash)
         pinWatch = true
         withPinPerms { core.send("/add $pin", null) {} }
     }

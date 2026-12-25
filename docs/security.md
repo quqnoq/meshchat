@@ -164,8 +164,9 @@ that were encrypted to the long-term keys.
   also carry an ML-DSA-65 signature. It is required only
   from senders whose ML-DSA key this phone has already stored. The first key
   seen is kept. The verify dialog shows a SHA-256 fingerprint of it next to the
-  EC fingerprint, and both must be compared. The contact PIN and QR code still
-  cover only the EC key, and a contact verified before its ML-DSA key arrived
+  EC fingerprint, and both must be compared. The QR code also carries a SHA-256 of the
+  ML-DSA key, and a key that does not match is rejected. A typed PIN still
+  covers only the EC key, and a contact verified before its ML-DSA key arrived
   is not covered for that key (the dialog says so). So an attacker able to
   break ECDSA before the first exchange could substitute a key for a contact
   whose ML-DSA fingerprint has not been compared.
@@ -234,7 +235,7 @@ that were encrypted to the long-term keys.
 2. A per-hop way to authenticate TTL (the ID is already 64-bit and signed, and TTL can no longer be raised by a relay).
 3. Replay protection that survives restarts (done for the duplicate memory). Per-sender counters were considered and judged not worth a format change: a packet replayed to a phone that never saw it cannot be told from a delayed delivery, and the 12-hour window plus the duplicate memory already cover the rest.
 4. Per-message forward secrecy (one-time prekeys or a ratchet). Daily epoch keys are done, see above.
-5. Include the ML-DSA key in the verified fingerprint. Partly done: the verify dialog shows and asks to compare its SHA-256. Still open: one combined fingerprint, the ML-DSA key in the PIN and QR code, and remembering which ML-DSA key a contact was verified with.
+5. Include the ML-DSA key in the verified fingerprint. Partly done: the verify dialog shows and asks to compare its SHA-256. Still open: one combined fingerprint, the ML-DSA key in the typed PIN, and remembering which ML-DSA key a contact was verified with.
 6. Independent review of the crypto code.
 
 ## Reporting vulnerabilities
