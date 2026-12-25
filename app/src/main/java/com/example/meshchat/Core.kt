@@ -746,9 +746,8 @@ object MeshCrypto {
         }
     }
 
-    // ---------- group encryption ----------
+    // ---------- password hashing ----------
 
-    // Manual PBKDF2-HMAC-SHA256 (one 32-byte block), safe to use on Android API 23+.
     fun deriveArgon2id(passphrase: ByteArray, salt: ByteArray): ByteArray {
         require(salt.size >= 16)
         val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
@@ -1467,6 +1466,34 @@ class Core private constructor(private val appCtx: Context) {
     fun updateLang(newLang: Lang) {
         lang = newLang
         prefs.edit().putString("lang", newLang.name).apply()
+    }
+
+    fun hasAppPassword(): Boolean = prefs.contains("app_password")
+
+    // Null removes the password. Slow (Argon2id): do not call on the UI thread.
+    fun setAppPassword(password: String?) {
+        val edit = prefs.edit().remove("password_failures").remove("password_wait_until")
+        if (password == null) edit.remove("app_password")
+        else edit.putString("app_password", AppPassword.create(password))
+        edit.commit()
+    }
+
+    fun passwordWaitMs(): Long =
+        (prefs.getLong("password_wait_until", 0L) - System.currentTimeMillis()).coerceIn(0L, 900_000L)
+
+    // Slow (Argon2id): do not call on the UI thread.
+    fun checkAppPassword(password: String): Boolean {
+        if (passwordWaitMs() > 0L) return false
+        val stored = prefs.getString("app_password", null) ?: return false
+        // Counted before the check, so closing the app cannot skip it.
+        val failures = prefs.getInt("password_failures", 0) + 1
+        prefs.edit()
+            .putInt("password_failures", failures)
+            .putLong("password_wait_until", System.currentTimeMillis() + AppPassword.waitAfter(failures))
+            .commit()
+        if (!AppPassword.matches(password, stored)) return false
+        prefs.edit().remove("password_failures").remove("password_wait_until").commit()
+        return true
     }
 
     fun updateAppLock(enabled: Boolean) {

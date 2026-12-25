@@ -206,7 +206,7 @@ class MainActivity : Activity(), UiHook {
         return km.isDeviceSecure
     }
 
-    fun lockRequired(): Boolean = core.appLock && deviceSecure()
+    fun lockRequired(): Boolean = core.hasAppPassword() || (core.appLock && deviceSecure())
 
     fun boot() {
         core.ui = this
@@ -272,6 +272,10 @@ class MainActivity : Activity(), UiHook {
         if (authing || isFinishing || isDestroyed) return
         if (!lockRequired()) {
             unlockNow()
+            return
+        }
+        if (core.hasAppPassword()) {
+            passwordUnlockDialog()
             return
         }
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
@@ -1223,6 +1227,9 @@ class MainActivity : Activity(), UiHook {
         val phraseIndex = menuItems.size
         menuItems.add("Frasa pemulihan (BIP-39)")
 
+        val passwordIndex = menuItems.size
+        menuItems.add(if (core.hasAppPassword()) "Kata sandi aplikasi: ON" else "Kata sandi aplikasi: OFF")
+
         // One color per group of settings, so the list is easy to scan.
         val t = theme()
         val blue = 0xFF4FC3F7.toInt()
@@ -1235,7 +1242,7 @@ class MainActivity : Activity(), UiHook {
                 i == 0 || i == 1 -> blue
                 i == 2 || i == 3 || i == 5 -> purple
                 i == 4 -> green
-                i == pinIndex -> pink
+                i == pinIndex || i == passwordIndex -> pink
                 i == soundIndex -> blue
                 i == contactShareIndex || i == jitterIndex -> orange
                 else -> green
@@ -1255,6 +1262,8 @@ class MainActivity : Activity(), UiHook {
             .setAdapter(colorMenuAdapter(menuItems, menuColors)) { _, which ->
                 if (which == waIndex) {
                     waDialog()
+                } else if (which == passwordIndex) {
+                    passwordSettingsDialog()
                 } else if (which == phraseIndex) {
                     phraseDialog()
                 } else if (which == pinIndex) {
@@ -1871,6 +1880,97 @@ class MainActivity : Activity(), UiHook {
             }
             .setNegativeButton("CLOSE", null)
             .show()
+    }
+
+    // ---------- app password (Argon2id) ----------
+
+    private fun passwordField(label: String) = EditText(this).apply {
+        hint = label
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+    }
+
+    // Argon2id takes a moment, so it runs off the UI thread.
+    private fun inBackground(work: () -> Boolean, done: (Boolean) -> Unit) {
+        Thread {
+            val ok = try { work() } catch (_: Throwable) { false }
+            mainHandler.post { if (!isFinishing && !isDestroyed) done(ok) }
+        }.start()
+    }
+
+    private fun passwordUnlockDialog(note: String = "") {
+        dismissDialog()
+        val input = passwordField("Kata sandi")
+        val d = AlertDialog.Builder(this)
+            .setTitle("MeshChat terkunci")
+            .setView(input)
+            .setCancelable(false)
+            .setPositiveButton("BUKA") { _, _ ->
+                val password = input.text.toString()
+                input.text.clear()
+                val wait = core.passwordWaitMs()
+                if (wait > 0L) {
+                    passwordUnlockDialog("Tunggu ${(wait + 999) / 1000} detik")
+                } else {
+                    inBackground({ core.checkAppPassword(password) }) { ok ->
+                        if (!locked) return@inBackground
+                        if (ok) unlockNow() else passwordUnlockDialog("Kata sandi salah")
+                    }
+                }
+            }
+            .setNegativeButton("KELUAR") { _, _ -> finish() }
+            .create()
+        if (note.isNotEmpty()) d.setMessage(note)
+        activeDialog = d
+        d.show()
+    }
+
+    private fun passwordSettingsDialog() {
+        dismissDialog()
+        val enabled = core.hasAppPassword()
+        val old = passwordField("Kata sandi sekarang")
+        val first = passwordField("Kata sandi baru (min ${AppPassword.MIN_LENGTH})")
+        val again = passwordField("Ulangi kata sandi baru")
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            if (enabled) addView(old)
+            addView(first)
+            addView(again)
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Kata sandi aplikasi")
+            .setMessage("Jika lupa, tidak bisa dipulihkan. Hapus data aplikasi berarti identitas dan kontak hilang.")
+            .setView(box)
+            .setPositiveButton("SIMPAN") { _, _ ->
+                val password = first.text.toString()
+                if (password.length < AppPassword.MIN_LENGTH || password != again.text.toString()) {
+                    core.say("[!] Kata sandi terlalu pendek atau tidak sama", YEL)
+                } else {
+                    changePassword(enabled, old.text.toString(), password)
+                }
+            }
+            .setNegativeButton("CANCEL", null)
+        if (enabled) {
+            builder.setNeutralButton("MATIKAN") { _, _ -> changePassword(true, old.text.toString(), null) }
+        }
+        val d = builder.create()
+        d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        activeDialog = d
+        d.show()
+    }
+
+    private fun changePassword(enabled: Boolean, old: String, new: String?) {
+        inBackground({
+            val allowed = !enabled || core.checkAppPassword(old)
+            if (allowed) core.setAppPassword(new)
+            allowed
+        }) { ok ->
+            val text = when {
+                !ok -> "[!] Kata sandi sekarang salah, atau harus menunggu"
+                new == null -> "[ok] Kata sandi aplikasi dimatikan"
+                else -> "[ok] Kata sandi aplikasi aktif"
+            }
+            core.say(text, if (ok) GREEN else YEL)
+        }
     }
 
     // ---------- BIP-39 recovery phrase ----------
