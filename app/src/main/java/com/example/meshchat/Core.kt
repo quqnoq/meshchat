@@ -104,8 +104,6 @@ object ChaCha20Poly1305Suite : CipherSuite {
 }
 
 object MeshCrypto {
-    // OWASP's current recommendation for PBKDF2-HMAC-SHA256 is 600,000 iterations.
-    // The first key derivation for a room can take a few seconds on slow phones.
     private const val MSG_SIG_TAG = "meshchat-msg-v2"
 
     // Direct packet ID length (bytes) and the accepted age window for direct
@@ -810,7 +808,7 @@ class Core private constructor(private val appCtx: Context) {
     // Limits concurrent incoming Bluetooth connections.
     private val connSlots = java.util.concurrent.Semaphore(MAX_CONNS)
 
-    // Dedupe: store hashes of messages already processed (group and direct).
+    // Dedupe: store hashes of messages already processed.
     private val seenDirect = LinkedHashSet<String>()
 
     private fun firstSeenIn(set: LinkedHashSet<String>, text: String, limit: Int = 512): Boolean {
@@ -2176,7 +2174,7 @@ class Core private constructor(private val appCtx: Context) {
     }
 
     // ---- Sealed messages (RAM only; keys are never saved) -----------------------------
-    // recip is the contact for a direct message; room is set (and recip empty) for a group.
+    // recip is the contact the message was sent to.
     private class SentSeal(val key: ByteArray, val recip: String)
     private class RecvSeal(val sender: String, val blob: ByteArray)
     private class PendingOpen(val sender: String, val key: ByteArray)
@@ -2194,8 +2192,6 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
-    // Builds, signs and queues one group frame. The room is encrypted when it has a
-    // passphrase; otherwise the text goes out as plain text (the app warns about that).
     // The sender releases the key of one sealed message to the recipient's device.
     // It can be sent again if the first one did not arrive.
     fun sendUnlock(sealId: String) {
