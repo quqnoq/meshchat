@@ -1793,6 +1793,7 @@ class Core private constructor(private val appCtx: Context) {
                     val data = clip.substringAfter(KEY_CARD_PREFIX).filterNot { it.isWhitespace() }
                     val lines = String(ub(data), Charsets.UTF_8).lines()
                         .filter { it.startsWith("PUB") || it.startsWith("CAP|") }
+                        .take(8)
                     val key = lines.firstOrNull { it.startsWith("PUB|") }?.split("|")?.getOrNull(2)
                     lines.forEach { onWireLine(it) }
                     if (key != null && synchronized(contacts) { key in contacts }) {

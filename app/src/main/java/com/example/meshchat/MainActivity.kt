@@ -351,7 +351,18 @@ class MainActivity : Activity(), UiHook {
         val text = core.pendingShare ?: return
         core.pendingShare = null
         offeredClip = text.hashCode()
-        Thread { core.importText(text) }.start()
+        // Any app can send a share, so nothing is opened without a tap.
+        if (core.isCarriedText(text)) offerText("Ada teks MeshChat yang dibagikan. Buka sekarang?", text)
+    }
+
+    private fun offerText(message: String, text: String) {
+        activeDialog?.dismiss()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("MeshChat")
+            .setMessage(message)
+            .setPositiveButton("BUKA") { _, _ -> Thread { core.importText(text) }.start() }
+            .setNegativeButton("BATAL", null)
+            .show()
     }
 
     // Offers to open a MeshChat text that was copied in another app. The clipboard
@@ -368,12 +379,7 @@ class MainActivity : Activity(), UiHook {
         val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: return
         if (!core.isCarriedText(text) || text.hashCode() == offeredClip) return
         offeredClip = text.hashCode()
-        activeDialog = AlertDialog.Builder(this)
-            .setTitle("MeshChat")
-            .setMessage("Ada teks MeshChat yang disalin. Buka sekarang?")
-            .setPositiveButton("BUKA") { _, _ -> Thread { core.importText(text) }.start() }
-            .setNegativeButton("NANTI", null)
-            .show()
+        offerText("Ada teks MeshChat yang disalin. Buka sekarang?", text)
     }
 
     override fun onPause() {
