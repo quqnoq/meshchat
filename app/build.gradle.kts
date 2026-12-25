@@ -50,6 +50,6 @@ dependencies {
     // QR codes. Non-transitive with core 3.3.x keeps Android 6.0 (minSdk 23) working.
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }
     implementation("com.google.zxing:core:3.3.3")
-    implementation("androidx.core:core:1.13.1")
+    implementation("androidx.core:core:1.20.0")
     testImplementation("junit:junit:4.13.2")
 }
