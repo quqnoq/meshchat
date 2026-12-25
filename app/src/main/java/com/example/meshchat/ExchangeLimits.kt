@@ -70,39 +70,6 @@ class PeerBuckets(
     }
 }
 
-// Decides whether a group message may be decrypted. Deriving its key is slow on purpose
-// (Argon2id, 32 MiB), and anyone in range who knows the room name can send frames that
-// pass the signature check. So each peer, and all peers together, get a limited number of
-// attempts, and an attempt that failed is not repeated.
-//
-// A frame refused by the limit is not remembered, so it is tried again when it is offered
-// later.
-class GroupGate(
-    peerBurst: Int = 32,
-    peerPerSec: Double = 0.5,
-    totalBurst: Int = 64,
-    totalPerSec: Double = 1.0,
-    private val maxFailed: Int = 1024,
-    nowNs: () -> Long = { System.nanoTime() }
-) {
-    private val perPeer = PeerBuckets(peerBurst, peerPerSec, nowNs = nowNs)
-    private val total = PeerBuckets(totalBurst, totalPerSec, nowNs = nowNs)
-    private val failed = LinkedHashSet<String>()
-
-    // `id` identifies the frame together with the passphrase it is tried with.
-    fun admit(peer: String, id: String): Boolean {
-        if (synchronized(failed) { id in failed }) return false
-        return perPeer.tryTake(peer) && total.tryTake("all")
-    }
-
-    fun failed(id: String) {
-        synchronized(failed) {
-            failed.add(id)
-            while (failed.size > maxFailed) failed.remove(failed.first())
-        }
-    }
-}
-
 // Which pasted messages were already opened, kept a little longer (41 hours) than such a
 // message stays valid. Each entry is "hash|hour".
 class CarriedSeen(saved: Set<String>, private val keepHours: Long = 41L, private val max: Int = 2048) {

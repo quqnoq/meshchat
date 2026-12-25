@@ -65,7 +65,6 @@ class MainActivity : Activity(), UiHook {
     lateinit var statusTv: TextView
     lateinit var targetBar: FrameLayout
     lateinit var spin: Spinner
-    lateinit var groupBadge: TextView
     lateinit var scroll: ScrollView
     lateinit var listScroll: ScrollView
     lateinit var listBox: LinearLayout
@@ -107,7 +106,6 @@ class MainActivity : Activity(), UiHook {
         private const val MAX_BUBBLES = 300
         private const val MAX_MSG_LEN = 2000
         private const val SEALED_PREVIEW_CHARS = 240
-        private const val MAX_GROUP_NAME_LEN = 32
         private const val NEAR_BOTTOM_DP = 80
         private const val SEND_GUARD_MS = 4000L
         private const val CLIP_CLEAR_MS = 30_000L
@@ -520,7 +518,6 @@ class MainActivity : Activity(), UiHook {
         titleTv.setTextColor(t.hdt)
         subTv.setTextColor(t.sub)
         menuTv.setTextColor(t.hdt)
-        groupBadge.setTextColor(t.hdt)
         applyAvatar()
         statusTv.setBackgroundColor(mixColor(t.hd, t.bgc, 0.5f))
         statusTv.setTextColor(t.sub)
@@ -988,16 +985,7 @@ class MainActivity : Activity(), UiHook {
 
         targetBar = FrameLayout(this).apply { setPadding(dp(12), dp(2), dp(12), dp(2)) }
         spin = Spinner(this)
-        groupBadge = TextView(this).apply {
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(4), dp(12), dp(4), dp(12))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { groupDialog() }
-        }
         targetBar.addView(spin)
-        targetBar.addView(groupBadge)
         root.addView(targetBar)
 
         chatBox = LinearLayout(this).apply {
@@ -1065,7 +1053,6 @@ class MainActivity : Activity(), UiHook {
         root.addView(inputBar)
 
         setContentView(root)
-        switchModeView()
         applyScreenMode()
     }
 
@@ -1091,18 +1078,12 @@ class MainActivity : Activity(), UiHook {
         applyScreenMode()
     }
 
-    private fun openChat(key: String?) {
-        if (key == null) {
-            core.updateGroupMode(true)
-        } else {
-            core.updateGroupMode(false)
-            val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
-            val i = keys.indexOf(key)
-            if (i >= 0) spin.setSelection(i)
-        }
+    private fun openChat(key: String) {
+        val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
+        val i = keys.indexOf(key)
+        if (i >= 0) spin.setSelection(i)
         inList = false
         applyTexts()
-        switchModeView()
         applyScreenMode()
     }
 
@@ -1143,8 +1124,6 @@ class MainActivity : Activity(), UiHook {
         if (!::listBox.isInitialized) return
         val l = core.lang
         listBox.removeAllViews()
-        val groupSub = I18n.groupSummary(l, core.groupName, core.groupPass.isNotEmpty())
-        listBox.addView(listRow(I18n.modeGroup(l), groupSub) { openChat(null) })
         val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
         for (k in keys) {
             val code = try { pinOf(ub(k)) } catch (_: Exception) { "" }
@@ -1171,16 +1150,10 @@ class MainActivity : Activity(), UiHook {
         }
     }
 
-    fun switchModeView() {
-        spin.visibility = if (core.groupMode) View.GONE else View.VISIBLE
-        groupBadge.visibility = if (core.groupMode) View.VISIBLE else View.GONE
-    }
-
     fun applyTexts() {
         updateStatus()
         val l = core.lang
         subTv.text = I18n.header(l)
-        groupBadge.text = I18n.groupSummary(l, core.groupName, core.groupPass.isNotEmpty())
         msg.hint = I18n.msgHint(l)
         sendTv.contentDescription = I18n.sendBtn(l)
         logoIv.contentDescription = "MeshChat"
@@ -1194,32 +1167,20 @@ class MainActivity : Activity(), UiHook {
         if (locked || isFinishing || isDestroyed) return
         val l = core.lang
         val menuItems = mutableListOf(
-            if (core.groupMode) {
-                "${I18n.modeGroup(l)} -> ${I18n.modeContact(l)}"
-            } else {
-                "${I18n.modeContact(l)} -> ${I18n.modeGroup(l)}"
-            },
-            plain(I18n.actionBtn(l, core.groupMode)),
+            plain(I18n.actionBtn(l)),
             plain(I18n.copyBtn(l)),
             "${I18n.menuTheme(l)}: ${theme().name}",
             "${I18n.menuLanguage(l)}: ${core.lang.label}",
             plain(I18n.lockBtn(l, core.appLock)),
             I18n.menuProfile(l)
         )
-        if (!core.groupMode) {
-            val key = selectedKey()
-            val enabled = key != null && core.usesKem1024(key)
-            menuItems.add(if (enabled) "ML-KEM-1024: ON" else "ML-KEM-1024: OFF")
-            val doubleEnabled = key != null && core.usesChaChaForContact(key)
-            menuItems.add(
-                if (doubleEnabled) "ChaCha20-Poly1305 layer: ON" else "ChaCha20-Poly1305 layer: OFF"
-            )
-        } else {
-            menuItems.add(
-                if (core.groupDoubleEncryption) "ChaCha20-Poly1305 layer: ON"
-                else "ChaCha20-Poly1305 layer: OFF"
-            )
-        }
+        val key = selectedKey()
+        val kemEnabled = key != null && core.usesKem1024(key)
+        menuItems.add(if (kemEnabled) "ML-KEM-1024: ON" else "ML-KEM-1024: OFF")
+        val doubleEnabled = key != null && core.usesChaChaForContact(key)
+        menuItems.add(
+            if (doubleEnabled) "ChaCha20-Poly1305 layer: ON" else "ChaCha20-Poly1305 layer: OFF"
+        )
         val contactShareIndex = menuItems.size
         menuItems.add(
             if (core.shareContactDirectory) "Share contact directory: ON"
@@ -1259,6 +1220,9 @@ class MainActivity : Activity(), UiHook {
         val waIndex = menuItems.size
         menuItems.add(if (l == Lang.ID) "Pesan lewat WA (salin/tempel)" else "Copy/paste messages (WhatsApp)")
 
+        val phraseIndex = menuItems.size
+        menuItems.add("Frasa pemulihan (BIP-39)")
+
         // One color per group of settings, so the list is easy to scan.
         val t = theme()
         val blue = 0xFF4FC3F7.toInt()
@@ -1268,10 +1232,9 @@ class MainActivity : Activity(), UiHook {
         val pink = 0xFFF06292.toInt()
         val menuColors = menuItems.indices.map { i ->
             when {
-                i == 0 -> t.acc
-                i == 1 || i == 2 -> blue
-                i == 3 || i == 4 || i == 6 -> purple
-                i == 5 -> green
+                i == 0 || i == 1 -> blue
+                i == 2 || i == 3 || i == 5 -> purple
+                i == 4 -> green
                 i == pinIndex -> pink
                 i == soundIndex -> blue
                 i == contactShareIndex || i == jitterIndex -> orange
@@ -1292,6 +1255,8 @@ class MainActivity : Activity(), UiHook {
             .setAdapter(colorMenuAdapter(menuItems, menuColors)) { _, which ->
                 if (which == waIndex) {
                     waDialog()
+                } else if (which == phraseIndex) {
+                    phraseDialog()
                 } else if (which == pinIndex) {
                     pinDialog()
                 } else if (which == sealIndex) {
@@ -1337,47 +1302,30 @@ class MainActivity : Activity(), UiHook {
                         GREEN
                     )
                 } else when (which) {
-                    0 -> {
-                        core.updateGroupMode(!core.groupMode)
-                        applyTexts()
-                        switchModeView()
-                    }
-                    1 -> if (core.groupMode) groupDialog() else verifyDialog()
-                    2 -> copyLast()
-                    3 -> themeDialog()
-                    4 -> langDialog()
-                    5 -> toggleLock()
-                    6 -> profileDialog()
-                    7 -> {
-                        if (core.groupMode) {
-                            core.updateGroupDoubleEncryption(!core.groupDoubleEncryption)
-                            core.say(
-                                if (core.groupDoubleEncryption) {
-                                    "[ok] Group ChaCha20-Poly1305 layer enabled"
-                                } else {
-                                    "[ok] Group ChaCha20-Poly1305 layer disabled"
-                                },
-                                GREEN
-                            )
+                    0 -> verifyDialog()
+                    1 -> copyLast()
+                    2 -> themeDialog()
+                    3 -> langDialog()
+                    4 -> toggleLock()
+                    5 -> profileDialog()
+                    6 -> {
+                        val key = selectedKey()
+                        if (key == null) {
+                            core.say(I18n.needInput(core.lang), YEL)
                         } else {
-                            val key = selectedKey()
-                            if (key == null) {
-                                core.say(I18n.needInput(core.lang), YEL)
+                            val enabled = !core.usesKem1024(key)
+                            if (!core.setKem1024ForContact(key, enabled)) {
+                                core.say("[!] This contact has not announced ML-KEM-1024 support", YEL)
                             } else {
-                                val enabled = !core.usesKem1024(key)
-                                if (!core.setKem1024ForContact(key, enabled)) {
-                                    core.say("[!] This contact has not announced ML-KEM-1024 support", YEL)
-                                } else {
-                                    core.say(
-                                        if (enabled) "[ok] ML-KEM-1024 selected"
-                                        else "[ok] ML-KEM-768 selected",
-                                        GREEN
-                                    )
-                                }
+                                core.say(
+                                    if (enabled) "[ok] ML-KEM-1024 selected"
+                                    else "[ok] ML-KEM-768 selected",
+                                    GREEN
+                                )
                             }
                         }
                     }
-                    8 -> {
+                    7 -> {
                         val key = selectedKey()
                         if (key == null) {
                             core.say(I18n.needInput(core.lang), YEL)
@@ -1420,7 +1368,7 @@ class MainActivity : Activity(), UiHook {
                     }.start()
                     1 -> {
                         val text = msg.text.toString().trim().take(MAX_MSG_LEN)
-                        val key = if (core.groupMode) null else selectedKey()
+                        val key = selectedKey()
                         if (text.isEmpty() || key == null) {
                             core.say("[!] Pilih kontak (mode kontak) dan tulis pesannya dulu", YEL)
                         } else {
@@ -1925,48 +1873,78 @@ class MainActivity : Activity(), UiHook {
             .show()
     }
 
-    fun groupDialog() {
-        if (locked || isFinishing || isDestroyed) return
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(6))
-        }
-        val nameInp = EditText(this).apply {
-            setText(core.groupName.take(MAX_GROUP_NAME_LEN))
-            filters = arrayOf(InputFilter.LengthFilter(MAX_GROUP_NAME_LEN))
-            hint = "Group name"
-        }
-        val passInp = EditText(this).apply {
-            hint = if (core.groupPass.isNotEmpty()) {
-                "New passphrase (leave blank to keep current)"
-            } else {
-                "Group passphrase (min $MIN_GROUP_PASS chars)"
-            }
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        box.addView(nameInp)
-        box.addView(passInp)
+    // ---------- BIP-39 recovery phrase ----------
 
+    private fun phraseDialog() {
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle(I18n.modeGroup(core.lang))
-            .setView(box)
+            .setTitle("Frasa pemulihan (BIP-39)")
+            .setMessage(
+                "Mengganti identitas: kontak harus menambahkan dan memverifikasi kamu lagi. " +
+                    "Identitas lama tidak bisa dikembalikan."
+            )
+            .setPositiveButton("BUAT BARU") { _, _ -> showPhraseDialog(Bip39.generate()) }
+            .setNeutralButton("PULIHKAN") { _, _ -> enterPhraseDialog(null) }
+            .setNegativeButton("CANCEL", null)
+            .show()
+    }
+
+    private fun showPhraseDialog(words: List<String>) {
+        dismissDialog()
+        val d = AlertDialog.Builder(this)
+            .setTitle("Catat 12 kata ini di kertas")
+            .setMessage(
+                words.mapIndexed { i, w -> "${i + 1}. $w" }.joinToString("\n") +
+                    "\n\nSiapa pun yang tahu kata ini bisa menyamar sebagai kamu."
+            )
+            .setPositiveButton("SUDAH DICATAT") { _, _ -> enterPhraseDialog(words) }
+            .setNegativeButton("CANCEL", null)
+            .create()
+        d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        activeDialog = d
+        d.show()
+    }
+
+    // expected is set for a new phrase, which must be typed back before it is used.
+    private fun enterPhraseDialog(expected: List<String>?) {
+        dismissDialog()
+        val input = EditText(this).apply {
+            hint = "12 kata, dipisah spasi"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        val d = AlertDialog.Builder(this)
+            .setTitle(if (expected == null) "Pulihkan identitas" else "Ketik ulang 12 kata")
+            .setView(input)
             .setPositiveButton("OK") { _, _ ->
-                val rawName = nameInp.text.toString().take(MAX_GROUP_NAME_LEN)
-                val nn = core.cleanName(rawName).ifEmpty { "mesh-room" }
-                val enteredPass = passInp.text.toString()
-                val finalPass = if (enteredPass.isEmpty() && core.groupPass.isNotEmpty()) {
-                    core.groupPass
+                val words = Bip39.parse(input.text.toString())
+                input.text.clear()
+                if (!Bip39.isValid(words) || (expected != null && words != expected)) {
+                    core.say("[!] Frasa salah, identitas tidak diubah", YEL)
+                } else if (!core.useRecoveryPhrase(words)) {
+                    core.say("[!] Identitas gagal disimpan", YEL)
                 } else {
-                    enteredPass
-                }
-                passInp.text.clear()
-                if (core.setGroup(nn, finalPass)) {
-                    applyTexts()
+                    restartForNewIdentity()
                 }
             }
-            .setNegativeButton("CANCEL") { _, _ ->
-                passInp.text.clear()
+            .setNegativeButton("CANCEL", null)
+            .create()
+        d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        activeDialog = d
+        d.show()
+    }
+
+    // The keys are loaded once per process, so the process has to end.
+    private fun restartForNewIdentity() {
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("Identitas diganti")
+            .setMessage("Aplikasi akan ditutup. Buka lagi.")
+            .setCancelable(false)
+            .setPositiveButton("TUTUP") { _, _ ->
+                stopService(Intent(this, MeshService::class.java))
+                finishAffinity()
+                android.os.Process.killProcess(android.os.Process.myPid())
             }
             .show()
     }
@@ -1991,12 +1969,7 @@ class MainActivity : Activity(), UiHook {
             core.say(I18n.needInput(core.lang), YEL)
             return
         }
-        // Checked here so the typed text stays in the box.
-        if (core.groupMode && core.groupPass.isEmpty() && !t.startsWith("/")) {
-            core.say("[!] Isi frasa sandi grup dulu. Pesan grup wajib terenkripsi", YEL)
-            return
-        }
-        val tk = if (core.groupMode) null else selectedKey()
+        val tk = selectedKey()
         setSendingState(true)
 
         cancelSendGuard()
