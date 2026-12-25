@@ -13,6 +13,7 @@
 | Key derivation (direct messages) | Versioned HKDF-SHA256 over ECDH || ML-KEM |
 | Message encryption | AES-256-GCM; ChaCha20-Poly1305 inner layer (on by default) |
 | Recovery phrase (optional) | BIP-39, 12 words |
+| App password (optional, screen lock) | Argon2id, 32 MiB, 3 iterations, random 16-byte salt |
 | Private key storage | AES-256-GCM wrapping key in Android Keystore; StrongBox preferred |
 
 ## Direct messages

@@ -53,6 +53,7 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 ### Privacy and security
 
 - Optional device-credential app lock
+- Optional app password, stored as an Argon2id hash. It locks the screen; it does not encrypt the keys
 - Screenshots and screen recording are blocked inside the app (`FLAG_SECURE`)
 - Automatic clipboard wipe 30 seconds after copying a message
 - Multi-language support (EN, ID, RU, DE)
