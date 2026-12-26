@@ -1131,7 +1131,16 @@ class MainActivity : Activity(), UiHook {
         val l = core.lang
         listBox.removeAllViews()
         val groupSub = I18n.groupSummary(l, core.groupName, core.groupPass.isNotEmpty())
-        listBox.addView(listRow(I18n.modeGroup(l), groupSub) { openChat(null) })
+        if (core.groupJoined) {
+            val groupRow = listRow(I18n.modeGroup(l), groupSub) { openChat(null) }
+            groupRow.setOnLongClickListener {
+                confirmDeleteGroup()
+                true
+            }
+            listBox.addView(groupRow)
+        } else {
+            listBox.addView(listRow("+ Grup", "") { groupDialog() })
+        }
         val keys = synchronized(core.contacts) { core.contacts.keys.toList() }
         for (k in keys) {
             val code = try { pinOf(ub(k)) } catch (_: Exception) { "" }
@@ -1320,9 +1329,13 @@ class MainActivity : Activity(), UiHook {
                     )
                 } else when (which) {
                     0 -> {
-                        core.updateGroupMode(!core.groupMode)
-                        applyTexts()
-                        switchModeView()
+                        if (!core.groupMode && !core.groupJoined) {
+                            groupDialog()
+                        } else {
+                            core.updateGroupMode(!core.groupMode)
+                            applyTexts()
+                            switchModeView()
+                        }
                     }
                     1 -> if (core.groupMode) groupDialog() else verifyDialog()
                     2 -> copyLast()
@@ -1856,6 +1869,26 @@ class MainActivity : Activity(), UiHook {
             .show()
     }
 
+    private fun confirmDeleteGroup() {
+        if (locked || isFinishing || isDestroyed) return
+        dismissDialog()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("Hapus")
+            .setMessage("Hapus obrolan saja, atau grup \"${core.groupName}\" beserta obrolannya? Hanya di HP ini.")
+            .setPositiveButton("GRUP") { _, _ ->
+                core.deleteGroup()
+                applyTexts()
+                rebuildChat()
+                showList()
+            }
+            .setNeutralButton("OBROLAN SAJA") { _, _ ->
+                core.clearGroupChat()
+                rebuildChat()
+            }
+            .setNegativeButton("BATAL", null)
+            .show()
+    }
+
     fun groupDialog() {
         if (locked || isFinishing || isDestroyed) return
         val box = LinearLayout(this).apply {
@@ -1894,6 +1927,7 @@ class MainActivity : Activity(), UiHook {
                 passInp.text.clear()
                 if (core.setGroup(nn, finalPass)) {
                     applyTexts()
+                    if (inList) refreshList()
                 }
             }
             .setNegativeButton("CANCEL") { _, _ ->

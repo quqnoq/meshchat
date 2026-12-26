@@ -36,7 +36,9 @@ data class ChatItem(
     // phone confirmed it (a second check mark).
     val pktId: String = "",
     val peer: String = "",
-    val acked: Boolean = false
+    val acked: Boolean = false,
+    // Belongs to the group room, so it can be cleared when the group is deleted.
+    val group: Boolean = false
 )
 
 interface UiHook {

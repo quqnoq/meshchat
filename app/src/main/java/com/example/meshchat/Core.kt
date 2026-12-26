@@ -1113,6 +1113,10 @@ class Core private constructor(private val appCtx: Context) {
     @Volatile
     var groupName: String = "mesh-room"
 
+    // False after the user deletes the group, until a group is set up again.
+    var groupJoined: Boolean = true
+        private set
+
     @Volatile
     var groupPass: String = ""
 
@@ -1201,6 +1205,7 @@ class Core private constructor(private val appCtx: Context) {
         groupMode = prefs.getBoolean("group_mode", false)
         groupName = cleanName(prefs.getString("group_name", "mesh-room") ?: "mesh-room").ifEmpty { "mesh-room" }
         groupDoubleEncryption = prefs.getBoolean("group_double_encryption", true)
+        groupJoined = prefs.getBoolean("group_joined", true)
         shareContactDirectory = prefs.getBoolean("share_contact_directory", false)
         soundOn = prefs.getBoolean("sound_on", true)
         ackOn = prefs.getBoolean("ack_on", true)
@@ -1682,12 +1687,28 @@ class Core private constructor(private val appCtx: Context) {
         }
         groupName = clean
         groupPass = pass
-        prefs.edit().putString("group_name", clean).apply()
+        groupJoined = true
+        prefs.edit().putString("group_name", clean).putBoolean("group_joined", true).apply()
         say("[ok] Group: $clean", GREEN)
         if (pass.isEmpty()) {
             say("[!] No passphrase: group messages are NOT encrypted", YEL)
         }
         return true
+    }
+
+    // Leaves the group on this phone only: settings and group messages are removed.
+    fun deleteGroup() {
+        updateGroupMode(false)
+        groupJoined = false
+        groupName = "mesh-room"
+        groupPass = ""
+        prefs.edit().remove("group_name").putBoolean("group_joined", false).apply()
+        clearGroupChat()
+    }
+
+    // Removes group messages from this phone; the group itself stays.
+    fun clearGroupChat() {
+        synchronized(items) { items.removeAll { it.group } }
     }
 
     fun setTheme(idx: Int) {
@@ -2142,11 +2163,11 @@ class Core private constructor(private val appCtx: Context) {
                         pushItem(
                             ChatItem(
                                 kind = 2, who = who, text = text, tag = GREEN,
-                                sealId = sid, sealState = 1, code = b64(sealed.blob)
+                                sealId = sid, sealState = 1, code = b64(sealed.blob), group = true
                             )
                         )
                     } else {
-                        pushItem(ChatItem(kind = 2, who = who, text = text, tag = GREEN))
+                        pushItem(ChatItem(kind = 2, who = who, text = text, tag = GREEN, group = true))
                     }
                     return@Thread
                 }
@@ -2392,14 +2413,14 @@ class Core private constructor(private val appCtx: Context) {
             pushItem(
                 ChatItem(
                     kind = 1, who = who ?: label(senderKey), text = early,
-                    tag = if (isVer) GREEN else YEL, sealId = sid, sealState = 2
+                    tag = if (isVer) GREEN else YEL, sealId = sid, sealState = 2, group = who != null
                 )
             )
         } else {
             pushItem(
                 ChatItem(
                     kind = 1, who = who ?: label(senderKey), text = b64(blob),
-                    tag = if (isVer) GREEN else YEL, sealId = sid, sealState = 1
+                    tag = if (isVer) GREEN else YEL, sealId = sid, sealState = 1, group = who != null
                 )
             )
         }
@@ -2519,7 +2540,8 @@ class Core private constructor(private val appCtx: Context) {
                 kind = 1,
                 who = whoLabel,
                 text = msgText,
-                tag = if (isVer) GREEN else YEL
+                tag = if (isVer) GREEN else YEL,
+                group = true
             )
         )
     }
