@@ -38,12 +38,14 @@ leaked and replace it.
   exposed either way. See [docs/security.md](docs/security.md).
 - The relay queue can be flooded with junk packets, which can delay
   or drop forwarded messages.
-- Group chats use a shared passphrase. Anyone who knows it can read
-  the room. The replay cache keeps packet hashes (not text) for 13 hours,
+- Anyone who has your 12-word recovery phrase can recreate your identity
+  keys.
+- The replay cache keeps packet hashes (not text) for 13 hours,
   also across restarts, but clearing the app's data clears it.
 - Contact names are self-asserted. Verify key fingerprints (the
   checkmark) before trusting a name.
 - Bluetooth metadata is visible to nearby devices: contact names,
-  public keys, room names, and padded packet sizes.
+  public keys, and padded packet sizes.
 - Messages with a clock more than 10 minutes ahead, or older than
-  12 hours, are rejected.
+  12 hours, are rejected. Messages pasted from another app are accepted for
+  40 hours and have no forward secrecy.

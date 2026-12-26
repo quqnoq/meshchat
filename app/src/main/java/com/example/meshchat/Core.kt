@@ -104,9 +104,6 @@ object ChaCha20Poly1305Suite : CipherSuite {
 }
 
 object MeshCrypto {
-    // OWASP's current recommendation for PBKDF2-HMAC-SHA256 is 600,000 iterations.
-    // The first key derivation for a room can take a few seconds on slow phones.
-    private const val GROUP_PBKDF2_ITER = 600_000
     private const val MSG_SIG_TAG = "meshchat-msg-v2"
 
     // Direct packet ID length (bytes) and the accepted age window for direct
@@ -114,9 +111,11 @@ object MeshCrypto {
     // outside this window; inside it, the dedupe cache rejects repeats.
     const val PKT_ID_LEN = 8
     private const val MAX_AGE_MS = 12L * 60 * 60 * 1000
+    const val DEFAULT_MAX_AGE_MS = MAX_AGE_MS
     private const val MAX_FUTURE_MS = 10L * 60 * 1000
+    // Messages carried by hand through another app may be opened this long after sending.
+    const val CARRY_MAX_AGE_MS = 40L * 60 * 60 * 1000
     private const val PUB_SIG_TAG = "meshchat-pub-v1"
-    private const val GRP_SIG_TAG = "meshchat-grp-v2"
 
     // ML-KEM sizes (FIPS 203).
     const val KEM_PUB_LEN = 1184
@@ -157,7 +156,7 @@ object MeshCrypto {
     fun kem1024PubFromBytes(b: ByteArray): MLKEMPublicKeyParameters =
         MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_1024, b)
 
-    // ---------- PUB and GRP frame signatures ----------
+    // ---------- PUB frame signatures ----------
 
     private fun pubSigInput(name: String, ecDer: ByteArray, kemPub: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
@@ -195,16 +194,6 @@ object MeshCrypto {
     fun signPubPq(priv: PrivateKey, data: ByteArray): ByteArray = signData(priv, data)
 
     fun verifyPubPq(ecDer: ByteArray, data: ByteArray, sig: ByteArray): Boolean = verifyData(ecDer, data, sig)
-
-    fun grpSigInput(senderDer: ByteArray, room: String, body: String, ts: Long): ByteArray {
-        val out = ByteArrayOutputStream()
-        putBlock(out, GRP_SIG_TAG.toByteArray(Charsets.UTF_8))
-        putBlock(out, senderDer)
-        putBlock(out, room.toByteArray(Charsets.UTF_8))
-        putBlock(out, body.toByteArray(Charsets.UTF_8))
-        putBlock(out, longToBytes(ts))
-        return out.toByteArray()
-    }
 
     // True if a (signed) timestamp is inside the accepted window.
     fun timestampFresh(ts: Long): Boolean {
@@ -251,12 +240,6 @@ object MeshCrypto {
         kem1024Pub: ByteArray,
         sig: ByteArray
     ): Boolean = verifyData(ecDer, pubV2SigInput(name, ecDer, kemPub, kem1024Pub), sig)
-
-    fun signGroup(priv: PrivateKey, senderDer: ByteArray, room: String, body: String, ts: Long): ByteArray =
-        signData(priv, grpSigInput(senderDer, room, body, ts))
-
-    fun verifyGroup(senderDer: ByteArray, room: String, body: String, ts: Long, sig: ByteArray): Boolean =
-        verifyData(senderDer, grpSigInput(senderDer, room, body, ts), sig)
 
     // ---------- hybrid key derivation ----------
 
@@ -320,19 +303,6 @@ object MeshCrypto {
         putBlock(context, kemCt)
         putBlock(context, keyLabel.toByteArray(Charsets.UTF_8))
         val result = hmac(prk, context.toByteArray() + byteArrayOf(1))
-        prk.fill(0)
-        return result
-    }
-
-    private fun deriveGroupLayerKey(master: ByteArray, salt: ByteArray, room: String, label: String): ByteArray {
-        val ikm = master + salt
-        val prk = hmac("meshchat-group-v3-hkdf-salt".toByteArray(Charsets.UTF_8), ikm)
-        ikm.fill(0)
-        val info = ByteArrayOutputStream()
-        putBlock(info, "meshchat-group-v3".toByteArray(Charsets.UTF_8))
-        putBlock(info, room.toByteArray(Charsets.UTF_8))
-        putBlock(info, label.toByteArray(Charsets.UTF_8))
-        val result = hmac(prk, info.toByteArray() + byteArrayOf(1))
         prk.fill(0)
         return result
     }
@@ -651,7 +621,8 @@ object MeshCrypto {
         kemPriv: MLKEMPrivateKeyParameters,
         myPubDer: ByteArray,
         kem1024Priv: MLKEMPrivateKeyParameters? = null,
-        pqKeyOf: (ByteArray) -> ByteArray? = { null }
+        pqKeyOf: (ByteArray) -> ByteArray? = { null },
+        maxAgeMs: Long = MAX_AGE_MS
     ): DirectMsg? {
         return try {
             val p = line.split("|")
@@ -765,7 +736,7 @@ object MeshCrypto {
             // The timestamp is authenticated by the signature: reject stale or future packets.
             val ts = bytesToLong(tsBytes)
             val now = System.currentTimeMillis()
-            if (ts > now + MAX_FUTURE_MS || ts < now - MAX_AGE_MS) return null
+            if (ts > now + MAX_FUTURE_MS || ts < now - maxAgeMs) return null
 
             DirectMsg(String(body, Charsets.UTF_8), senderDer)
         } catch (_: Exception) {
@@ -773,33 +744,7 @@ object MeshCrypto {
         }
     }
 
-    // ---------- group encryption ----------
-
-    // Manual PBKDF2-HMAC-SHA256 (one 32-byte block), safe to use on Android API 23+.
-    private fun pbkdf2(pass: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(pass, "HmacSHA256"))
-        mac.update(salt)
-        mac.update(byteArrayOf(0, 0, 0, 1))
-        var u = mac.doFinal()
-        val out = u.copyOf()
-        for (i in 1 until iterations) {
-            val next = mac.doFinal(u)
-            u.fill(0)
-            u = next
-            for (j in out.indices) {
-                out[j] = (out[j].toInt() xor u[j].toInt()).toByte()
-            }
-        }
-        u.fill(0)
-        return out
-    }
-
-    private fun deriveLegacyGroupKey(name: String, passBytes: ByteArray): ByteArray {
-        val salt = MessageDigest.getInstance("SHA-256")
-            .digest("meshchat-grp-v2:$name".toByteArray(Charsets.UTF_8))
-        return pbkdf2(passBytes, salt, GROUP_PBKDF2_ITER)
-    }
+    // ---------- password hashing ----------
 
     fun deriveArgon2id(passphrase: ByteArray, salt: ByteArray): ByteArray {
         require(salt.size >= 16)
@@ -811,181 +756,6 @@ object MeshCrypto {
             .build()
         return ByteArray(32).also { output ->
             Argon2BytesGenerator().apply { init(params) }.generateBytes(passphrase, output)
-        }
-    }
-
-    fun groupSealArgon2(
-        room: String, pass: String, text: String, double: Boolean, gost: Boolean = false
-    ): String = b64(groupSealArgon2Raw(room, pass, text, double, gost))
-
-    // Byte-level form (no android.util.Base64), so unit tests can run it on the JVM.
-    // The plaintext is always padded; such bodies are sent as E5: / E6:.
-    internal fun groupSealArgon2Raw(
-        room: String, pass: String, text: String, double: Boolean, gost: Boolean = false
-    ): ByteArray {
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val passBytes = pass.toByteArray(Charsets.UTF_8)
-        val master: ByteArray
-        try {
-            master = deriveArgon2id(passBytes, salt)
-        } finally {
-            passBytes.fill(0)
-        }
-        var padded = Padding.frameText(text.toByteArray(Charsets.UTF_8))
-        if (gost) {
-            val gostKey = deriveGroupLayerKey(master, salt, room, "meshchat-kuznyechik")
-            padded = GostLayer.seal(gostKey, room.toByteArray(Charsets.UTF_8), padded)
-            gostKey.fill(0)
-        }
-        try {
-            return if (double) {
-                salt + groupSealDoubleRaw(master, salt, room, padded)
-            } else {
-                val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(master, "AES"), GCMParameterSpec(128, iv))
-                cipher.updateAAD(room.toByteArray(Charsets.UTF_8))
-                salt + iv + cipher.doFinal(padded)
-            }
-        } finally {
-            master.fill(0)
-        }
-    }
-
-    fun groupOpenArgon2(
-        room: String,
-        pass: String,
-        blob: String,
-        double: Boolean,
-        padded: Boolean = false
-    ): String? = groupOpenArgon2Raw(room, pass, ub(blob), double, padded)
-
-    internal fun groupOpenArgon2Raw(
-        room: String,
-        pass: String,
-        raw: ByteArray,
-        double: Boolean,
-        padded: Boolean
-    ): String? {
-        return try {
-            val minLength = if (double) 16 + 12 + 12 + 16 else 16 + 12 + 16
-            if (raw.size < minLength) return null
-            val salt = raw.copyOfRange(0, 16)
-            val passBytes = pass.toByteArray(Charsets.UTF_8)
-            val master: ByteArray
-            try {
-                master = deriveArgon2id(passBytes, salt)
-            } finally {
-                passBytes.fill(0)
-            }
-            try {
-                val plain = if (double) {
-                    groupOpenDoubleRaw(master, salt, room, raw.copyOfRange(16, raw.size))
-                } else {
-                    val iv = raw.copyOfRange(16, 28)
-                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                    cipher.init(
-                        Cipher.DECRYPT_MODE,
-                        SecretKeySpec(master, "AES"),
-                        GCMParameterSpec(128, iv)
-                    )
-                    cipher.updateAAD(room.toByteArray(Charsets.UTF_8))
-                    cipher.doFinal(raw.copyOfRange(28, raw.size))
-                }
-                val body = if (padded) {
-                    val gostKey = deriveGroupLayerKey(master, salt, room, "meshchat-kuznyechik")
-                    val inner = plain?.let { GostLayer.open(gostKey, room.toByteArray(Charsets.UTF_8), it) }
-                    gostKey.fill(0)
-                    inner?.let { Padding.unframeText(it) }
-                } else {
-                    plain
-                }
-                body?.let { String(it, Charsets.UTF_8) }
-            } finally {
-                master.fill(0)
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    fun groupOpenLegacy(room: String, pass: String, blob: String, double: Boolean): String? {
-        return try {
-            val raw = ub(blob)
-            if (raw.size < (if (double) 16 + 12 + 12 + 16 else 12 + 16)) return null
-            val passBytes = pass.toByteArray(Charsets.UTF_8)
-            val master = try {
-                deriveLegacyGroupKey(room, passBytes)
-            } finally {
-                passBytes.fill(0)
-            }
-            try {
-                if (double) {
-                    groupOpenDoubleRaw(master, raw.copyOfRange(0, 16), room, raw.copyOfRange(16, raw.size))
-                        ?.let { String(it, Charsets.UTF_8) }
-                } else {
-                    val iv = raw.copyOfRange(0, 12)
-                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                    cipher.init(
-                        Cipher.DECRYPT_MODE, SecretKeySpec(master, "AES"), GCMParameterSpec(128, iv)
-                    )
-                    cipher.updateAAD(room.toByteArray(Charsets.UTF_8))
-                    String(cipher.doFinal(raw.copyOfRange(12, raw.size)), Charsets.UTF_8)
-                }
-            } finally {
-                master.fill(0)
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun groupSealDoubleRaw(master: ByteArray, salt: ByteArray, room: String, plain: ByteArray): ByteArray {
-        val rnd = SecureRandom()
-        val aesNonce = ByteArray(12).also { rnd.nextBytes(it) }
-        val chachaNonce = ByteArray(12).also { rnd.nextBytes(it) }
-        val aesKey = deriveGroupLayerKey(master, salt, room, "meshchat-aes-256-gcm")
-        val chachaKey = deriveGroupLayerKey(master, salt, room, "meshchat-chacha20-poly1305")
-        val aad = room.toByteArray(Charsets.UTF_8)
-        try {
-            val inner = ChaCha20Poly1305Suite.encrypt(chachaKey, chachaNonce, aad, plain)
-            val outer = Cipher.getInstance("AES/GCM/NoPadding")
-            outer.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), GCMParameterSpec(128, aesNonce))
-            outer.updateAAD(aad)
-            val ciphertext = outer.doFinal(chachaNonce + inner)
-            return aesNonce + chachaNonce + ciphertext
-        } finally {
-            aesKey.fill(0)
-            chachaKey.fill(0)
-        }
-    }
-
-    private fun groupOpenDoubleRaw(master: ByteArray, salt: ByteArray, room: String, raw: ByteArray): ByteArray? {
-        return try {
-            if (raw.size < 12 + 12 + 16) return null
-            val aesNonce = raw.copyOfRange(0, 12)
-            val chachaNonce = raw.copyOfRange(12, 24)
-            val ciphertext = raw.copyOfRange(24, raw.size)
-            val aesKey = deriveGroupLayerKey(master, salt, room, "meshchat-aes-256-gcm")
-            val chachaKey = deriveGroupLayerKey(master, salt, room, "meshchat-chacha20-poly1305")
-            try {
-                val aad = room.toByteArray(Charsets.UTF_8)
-                val outer = Cipher.getInstance("AES/GCM/NoPadding")
-                outer.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), GCMParameterSpec(128, aesNonce))
-                outer.updateAAD(aad)
-                val inner = outer.doFinal(ciphertext)
-                if (inner.size < 12 + 16 || !inner.copyOfRange(0, 12).contentEquals(chachaNonce)) {
-                    return null
-                }
-                ChaCha20Poly1305Suite.decrypt(
-                    chachaKey, chachaNonce, aad, inner.copyOfRange(12, inner.size)
-                )
-            } finally {
-                aesKey.fill(0)
-                chachaKey.fill(0)
-            }
-        } catch (_: Exception) {
-            null
         }
     }
 }
@@ -1038,8 +808,7 @@ class Core private constructor(private val appCtx: Context) {
     // Limits concurrent incoming Bluetooth connections.
     private val connSlots = java.util.concurrent.Semaphore(MAX_CONNS)
 
-    // Dedupe: store hashes of messages already processed (group and direct).
-    private val seenGroup = LinkedHashSet<String>()
+    // Dedupe: store hashes of messages already processed.
     private val seenDirect = LinkedHashSet<String>()
 
     private fun firstSeenIn(set: LinkedHashSet<String>, text: String, limit: Int = 512): Boolean {
@@ -1096,28 +865,18 @@ class Core private constructor(private val appCtx: Context) {
             if (h == null || nowH - h > SEEN_KEEP_HOURS) null else raw.substring(0, i) to h
         }.sortedBy { it.second }.takeLast(DIRECT_SEEN_MAX)
         synchronized(seenPersist) { for ((id, h) in entries) seenPersist[id] = h }
-        // The saved ids are hashes of either kind of line, so both memories get them. An
-        // id that is in the wrong memory is never looked up and is only a few bytes.
         synchronized(seenDirect) { for ((id, _) in entries) seenDirect.add(id) }
-        synchronized(seenGroup) { for ((id, _) in entries) seenGroup.add(id) }
     }
 
-    private fun firstSeenGroup(line: String): Boolean = firstSeenIn(seenGroup, line, DIRECT_SEEN_MAX)
+
+
 
     @Volatile
     var lastMsg: String = ""
 
-    @Volatile
-    var groupMode: Boolean = false
 
-    @Volatile
-    var groupName: String = "mesh-room"
 
-    @Volatile
-    var groupPass: String = ""
 
-    @Volatile
-    var groupDoubleEncryption: Boolean = true
 
     @Volatile
     var shareContactDirectory: Boolean = false
@@ -1198,9 +957,6 @@ class Core private constructor(private val appCtx: Context) {
         lang = runCatching { Lang.valueOf(prefs.getString("lang", Lang.ID.name) ?: Lang.ID.name) }
             .getOrDefault(Lang.ID)
         appLock = prefs.getBoolean("app_lock", false)
-        groupMode = prefs.getBoolean("group_mode", false)
-        groupName = cleanName(prefs.getString("group_name", "mesh-room") ?: "mesh-room").ifEmpty { "mesh-room" }
-        groupDoubleEncryption = prefs.getBoolean("group_double_encryption", true)
         shareContactDirectory = prefs.getBoolean("share_contact_directory", false)
         soundOn = prefs.getBoolean("sound_on", true)
         ackOn = prefs.getBoolean("ack_on", true)
@@ -1356,16 +1112,19 @@ class Core private constructor(private val appCtx: Context) {
     // A packet is opened with the long-term keys first, then with each epoch key set.
     // A packet is not tagged with the key it was made for, so nothing about the
     // recipient is visible on the air.
-    private fun openAny(line: String): DirectMsg? {
+    private fun openAny(line: String, maxAgeMs: Long? = null): DirectMsg? {
+        val age = maxAgeMs ?: MeshCrypto.DEFAULT_MAX_AGE_MS
         MeshCrypto.open(
             line, ident.priv, ident.kemPriv, ident.pubDer, ident.kem1024Priv,
-            pqKeyOf = { pqKeyOf(b64(it)) }
+            pqKeyOf = { pqKeyOf(b64(it)) },
+            maxAgeMs = age
         )?.let { return it }
         val keys = synchronized(epochKeys) { epochKeys.toList() }
         for (k in keys.asReversed()) {
             MeshCrypto.open(
                 line, k.ecPriv, k.kemPriv, ident.pubDer, k.kem1024Priv,
-                pqKeyOf = { pqKeyOf(b64(it)) }
+                pqKeyOf = { pqKeyOf(b64(it)) },
+                maxAgeMs = age
             )?.let { return it }
         }
         return null
@@ -1431,6 +1190,28 @@ class Core private constructor(private val appCtx: Context) {
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    // Replaces the long-term identity with the one derived from a recovery phrase.
+    // The phrase itself is never stored. The app must restart afterwards.
+    fun useRecoveryPhrase(words: List<String>): Boolean {
+        if (!Bip39.isValid(words)) return false
+        return try {
+            val k = SeedIdentity.derive(Bip39.seed(words))
+            prefs.edit()
+                .putString("sealed_priv", sealPrivKey(k.ecPriv))
+                .putString("pub_der", b64(k.ecPub))
+                .putString("sealed_kem_priv", sealPrivKey(k.kemPriv))
+                .putString("kem_pub", b64(k.kemPub))
+                .putString("sealed_kem1024_priv", sealPrivKey(k.kem1024Priv))
+                .putString("kem1024_pub", b64(k.kem1024Pub))
+                .putString("sealed_pq_priv", sealPrivKey(k.pqPriv))
+                .putString("pq_pub", b64(k.pqPub))
+                .remove("epoch_keys")
+                .commit()
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -1669,27 +1450,6 @@ class Core private constructor(private val appCtx: Context) {
         prefs.edit().putString("username", name.ifEmpty { null }).apply()
     }
 
-    fun updateGroupMode(enabled: Boolean) {
-        groupMode = enabled
-        prefs.edit().putBoolean("group_mode", enabled).apply()
-    }
-
-    fun setGroup(name: String, pass: String): Boolean {
-        val clean = cleanName(name).ifEmpty { "mesh-room" }
-        if (pass.isNotEmpty() && pass.length < MIN_GROUP_PASS) {
-            say("[!] Passphrase must be at least $MIN_GROUP_PASS characters", YEL)
-            return false
-        }
-        groupName = clean
-        groupPass = pass
-        prefs.edit().putString("group_name", clean).apply()
-        say("[ok] Group: $clean", GREEN)
-        if (pass.isEmpty()) {
-            say("[!] No passphrase: group messages are NOT encrypted", YEL)
-        }
-        return true
-    }
-
     fun setTheme(idx: Int) {
         val safe = idx.coerceIn(0, THEMES.size - 1)
         themeIdx = safe
@@ -1704,6 +1464,34 @@ class Core private constructor(private val appCtx: Context) {
     fun updateLang(newLang: Lang) {
         lang = newLang
         prefs.edit().putString("lang", newLang.name).apply()
+    }
+
+    fun hasAppPassword(): Boolean = prefs.contains("app_password")
+
+    // Null removes the password. Slow (Argon2id): do not call on the UI thread.
+    fun setAppPassword(password: String?) {
+        val edit = prefs.edit().remove("password_failures").remove("password_wait_until")
+        if (password == null) edit.remove("app_password")
+        else edit.putString("app_password", AppPassword.create(password))
+        edit.commit()
+    }
+
+    fun passwordWaitMs(): Long =
+        (prefs.getLong("password_wait_until", 0L) - System.currentTimeMillis()).coerceIn(0L, 900_000L)
+
+    // Slow (Argon2id): do not call on the UI thread.
+    fun checkAppPassword(password: String): Boolean {
+        if (passwordWaitMs() > 0L) return false
+        val stored = prefs.getString("app_password", null) ?: return false
+        // Counted before the check, so closing the app cannot skip it.
+        val failures = prefs.getInt("password_failures", 0) + 1
+        prefs.edit()
+            .putInt("password_failures", failures)
+            .putLong("password_wait_until", System.currentTimeMillis() + AppPassword.waitAfter(failures))
+            .commit()
+        if (!AppPassword.matches(password, stored)) return false
+        prefs.edit().remove("password_failures").remove("password_wait_until").commit()
+        return true
     }
 
     fun updateAppLock(enabled: Boolean) {
@@ -1821,6 +1609,39 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
+    // Text shared from another app, waiting for the app to be unlocked.
+    @Volatile
+    var pendingShare: String? = null
+
+    fun isCarriedText(text: String): Boolean =
+        text.contains(KEY_CARD_PREFIX) || text.contains(TEXT_MSG_PREFIX)
+
+    // ML-DSA key hashes read from QR codes, saved as "pin|hash".
+    private fun expectedPq(pin: String): String? =
+        prefs.getStringSet("pq_expected", emptySet()).orEmpty()
+            .firstOrNull { it.startsWith("$pin|") }?.substringAfter('|')
+
+    // A scanned code says which ML-DSA key belongs to a PIN. A different key that
+    // was stored earlier is removed, and so is the contact's verified mark.
+    fun expectPqKey(pin: String, hash: String) {
+        val want = cleanPin(pin)
+        val wrong = synchronized(contacts) {
+            val others = prefs.getStringSet("pq_expected", emptySet()).orEmpty()
+                .filterNot { it.startsWith("$want|") }
+            prefs.edit().putStringSet("pq_expected", HashSet(others + "$want|$hash")).apply()
+            val bad = pqFrames.keys.filter {
+                cleanPin(pinOf(ub(it))) == want && QrCode.pqHash(ub(pqFrames.getValue(it).split("|")[3])) != hash
+            }
+            bad.forEach { pqFrames.remove(it) }
+            if (bad.isNotEmpty()) prefs.edit().putStringSet("saved_pq", HashSet(pqFrames.values)).apply()
+            bad
+        }
+        for (key in wrong) {
+            setVerified(key, false)
+            say("[!] Kunci ML-DSA ${label(key)} tidak cocok dengan kode QR, sudah dihapus. Verifikasi ulang", YEL)
+        }
+    }
+
     // PUB3|name|ecKey|mlDsaKey|ecdsaSignature|mlDsaSignature
     private fun learnPqKey(line: String, p: List<String>) {
         val name = p[1]
@@ -1833,6 +1654,11 @@ class Core private constructor(private val appCtx: Context) {
         val data = MeshCrypto.pubPqSigInput(name, ecDer, pqPub)
         if (!MeshCrypto.verifyPubPq(ecDer, data, ub(p[4]))) return
         if (!PqSign.verify(pqPub, data, ub(p[5]))) return
+        val expected = expectedPq(cleanPin(pinOf(ecDer)))
+        if (expected != null && expected != QrCode.pqHash(pqPub)) {
+            say("[!] Kunci ML-DSA $name tidak cocok dengan kode QR, ditolak", YEL)
+            return
+        }
         synchronized(contacts) {
             if (key !in contacts || key in pqFrames) return
             pqFrames[key] = line
@@ -1877,11 +1703,6 @@ class Core private constructor(private val appCtx: Context) {
     fun usesChaChaForContact(key: String): Boolean {
         val supported = synchronized(contacts) { key in versionedContacts }
         return supported && synchronized(chachaOffContacts) { key !in chachaOffContacts }
-    }
-
-    fun updateGroupDoubleEncryption(enabled: Boolean) {
-        groupDoubleEncryption = enabled
-        prefs.edit().putBoolean("group_double_encryption", enabled).apply()
     }
 
     fun updateContactSharing(enabled: Boolean) {
@@ -1931,6 +1752,87 @@ class Core private constructor(private val appCtx: Context) {
         prefs.edit().putInt("jitter_level", safe).apply()
     }
 
+    // Pasted messages are valid longer than radio packets, so they need a longer memory.
+    private fun firstCarried(id: String): Boolean = synchronized(seenPersist) {
+        val seen = CarriedSeen(prefs.getStringSet("carried_ids", emptySet()).orEmpty())
+        val fresh = seen.add(id, System.currentTimeMillis() / HOUR_MS)
+        if (fresh) prefs.edit().putStringSet("carried_ids", seen.save()).apply()
+        fresh
+    }
+
+    // ---------- copy and paste through another app (WhatsApp and the like) ----------
+    // For a contact who is out of Bluetooth range. The text is the same signed and
+    // encrypted packet as on the radio, so only the recipient's phone can open it.
+
+    // My public keys and name. The other phone pastes this to add me as a contact.
+    fun exportKeyCard(): String {
+        val frames = announceFrames().lines().filter {
+            it.startsWith("PUB|") || it.startsWith("PUB2|") || it.startsWith("PUB3|") ||
+                (it.startsWith("CAP|") && it.contains("|gost|"))
+        }
+        return KEY_CARD_PREFIX + b64(frames.joinToString("\n").toByteArray(Charsets.UTF_8))
+    }
+
+    // Returns the text to copy, or null (after telling the user why).
+    fun exportMessage(text: String, recip: String): String? {
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
+            say("[!] Pesan terlalu panjang (maksimum $MAX_BYTES byte)", YEL)
+            return null
+        }
+        val wrapped = wrapDirect(recip, text, carried = true) ?: return null
+        pushItem(ChatItem(kind = 2, who = "${label(recip)} (WA)", text = text, tag = GREEN))
+        return TEXT_MSG_PREFIX + wrapped
+    }
+
+    fun importText(clip: String) {
+        try {
+            when {
+                clip.contains(KEY_CARD_PREFIX) -> {
+                    val data = clip.substringAfter(KEY_CARD_PREFIX).filterNot { it.isWhitespace() }
+                    val lines = String(ub(data), Charsets.UTF_8).lines()
+                        .filter { it.startsWith("PUB") || it.startsWith("CAP|") }
+                        .take(8)
+                    val key = lines.firstOrNull { it.startsWith("PUB|") }?.split("|")?.getOrNull(2)
+                    lines.forEach { onWireLine(it) }
+                    if (key != null && synchronized(contacts) { key in contacts }) {
+                        say("[ok] Kontak: ${label(key)}. PIN: ${pinOf(ub(key))}. Lalu buka verifikasi kontak dan cocokkan kedua sidik jari", GREEN)
+                    } else {
+                        say("[!] Kunci tidak bisa dibaca. Salin seluruh teksnya", YEL)
+                    }
+                }
+                clip.contains(TEXT_MSG_PREFIX) -> {
+                    val line = clip.substringAfter(TEXT_MSG_PREFIX).filterNot { it.isWhitespace() }
+                    val opened = if (line.length <= MAX_LINE_CHARS) {
+                        openAny(line, MeshCrypto.CARRY_MAX_AGE_MS)
+                    } else {
+                        null
+                    }
+                    val rk = relayKey(line)
+                    if (opened == null || rk == null) {
+                        say("[!] Tidak bisa dibuka: bukan untuk HP ini, sudah lewat 40 jam, atau teksnya terpotong", YEL)
+                        return
+                    }
+                    if (!firstCarried(rk) || !firstSeenIn(seenDirect, rk, DIRECT_SEEN_MAX)) {
+                        say("[!] Pesan ini sudah pernah dibuka", YEL)
+                        return
+                    }
+                    val senderKey = b64(opened.senderDer)
+                    lastMsg = opened.text
+                    val isVer = synchronized(verified) { senderKey in verified }
+                    pushItem(
+                        ChatItem(
+                            kind = 1, who = "${label(senderKey)} (WA)", text = opened.text,
+                            tag = if (isVer) GREEN else YEL
+                        )
+                    )
+                }
+                else -> say("[!] Salin dulu teks MeshChat dari WA", YEL)
+            }
+        } catch (_: Exception) {
+            say("[!] Teks tidak bisa dibaca", YEL)
+        }
+    }
+
     // ---------- PIN ----------
 
     // Chat commands "/pin" and "/add XXXX-XXXX-XXXX". True = do not send the text.
@@ -1949,13 +1851,18 @@ class Core private constructor(private val appCtx: Context) {
                 if (key == null) {
                     Thread { connectByPin(want) }.start()
                 } else {
-                    setVerified(key, true)
-                    say("[ok] Terverifikasi: ${label(key)}", GREEN)
+                    sayFound(key)
                 }
             }
             else -> return false
         }
         return true
+    }
+
+    // A matching PIN only finds the contact. It is short and does not cover the ML-DSA key,
+    // so the ✓ is given only in the verify dialog, after both fingerprints were compared.
+    private fun sayFound(key: String) {
+        say("[ok] Kontak: ${label(key)}. Buka verifikasi kontak dan cocokkan kedua sidik jari", GREEN)
     }
 
     // ---------- PIN connect ----------
@@ -2092,8 +1999,7 @@ class Core private constructor(private val appCtx: Context) {
                     // Only the peer's own key counts, never a forwarded contact.
                     if (cleanPin(pinOf(ub(peer))) == want && synchronized(contacts) { peer in contacts }) {
                         rememberPinPeer(dev.address)
-                        setVerified(peer, true)
-                        say("[ok] Tersambung: ${label(peer)}", GREEN)
+                        sayFound(peer)
                         return
                     }
                     wrongPeer.add(dev.address)
@@ -2125,29 +2031,6 @@ class Core private constructor(private val appCtx: Context) {
                 val payload = text.toByteArray(Charsets.UTF_8)
                 if (payload.size > MAX_BYTES) {
                     say("[!] Message exceeds the $MAX_BYTES byte limit", YEL)
-                    return@Thread
-                }
-
-                if (groupMode) {
-                    val room = groupName
-                    val pass = groupPass
-                    // Sealing needs an encrypted room: the unlock code travels inside it.
-                    val sealed = if (sealMode && pass.isNotEmpty()) MeshCrypto.seal(text) else null
-                    sendGroupBody(room, pass, sealed?.body ?: text)
-                    wakeMesh()
-                    val who = if (pass.isNotEmpty()) "$room 🔒" else room
-                    if (sealed != null) {
-                        val sid = b64(sealed.id)
-                        rememberSentSeal(sid, SentSeal(sealed.key, "", room))
-                        pushItem(
-                            ChatItem(
-                                kind = 2, who = who, text = text, tag = GREEN,
-                                sealId = sid, sealState = 1, code = b64(sealed.blob)
-                            )
-                        )
-                    } else {
-                        pushItem(ChatItem(kind = 2, who = who, text = text, tag = GREEN))
-                    }
                     return@Thread
                 }
 
@@ -2239,7 +2122,7 @@ class Core private constructor(private val appCtx: Context) {
 
     // Encrypts a direct-message body for one contact. Returns null (after telling the
     // user why) when the contact's keys are missing or unsupported.
-    private fun wrapDirect(recip: String, body: String): String? {
+    private fun wrapDirect(recip: String, body: String, carried: Boolean = false): String? {
         val recipDer = ub(recip)
         if (recipDer.isEmpty()) {
             say("[!] Invalid recipient key", YEL)
@@ -2265,7 +2148,7 @@ class Core private constructor(private val appCtx: Context) {
             return null
         }
         // Forward secrecy: use the contact's current epoch keys when they are known and fresh.
-        val epoch = if (fsOn && recipientKeys.first) {
+        val epoch = if (!carried && fsOn && recipientKeys.first) {
             synchronized(contactEpoch) { contactEpoch[recip] }
                 ?.takeIf { EpochKeys.usable(it.created, System.currentTimeMillis()) }
         } else {
@@ -2291,8 +2174,8 @@ class Core private constructor(private val appCtx: Context) {
     }
 
     // ---- Sealed messages (RAM only; keys are never saved) -----------------------------
-    // recip is the contact for a direct message; room is set (and recip empty) for a group.
-    private class SentSeal(val key: ByteArray, val recip: String, val room: String? = null)
+    // recip is the contact the message was sent to.
+    private class SentSeal(val key: ByteArray, val recip: String)
     private class RecvSeal(val sender: String, val blob: ByteArray)
     private class PendingOpen(val sender: String, val key: ByteArray)
 
@@ -2309,26 +2192,6 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
-    // Builds, signs and queues one group frame. The room is encrypted when it has a
-    // passphrase; otherwise the text goes out as plain text (the app warns about that).
-    private fun sendGroupBody(room: String, pass: String, text: String) {
-        val body = if (pass.isNotEmpty()) {
-            val isDouble = groupDoubleEncryption
-            (if (isDouble) "E6:" else "E5:") +
-                MeshCrypto.groupSealArgon2(room, pass, text, isDouble, gostLayer)
-        } else {
-            "P:" + b64(text.toByteArray(Charsets.UTF_8))
-        }
-        val ts = System.currentTimeMillis()
-        val sig = MeshCrypto.signGroup(ident.priv, ident.pubDer, room, body, ts)
-        val pqSig = PqSign.sign(
-            ident.pqPriv, MeshCrypto.grpSigInput(ident.pubDer, room, body, ts)
-        )
-        val frame = "GRP|${b64(ident.pubDer)}|$room|$ts|$body|${b64(sig)}|${b64(pqSig)}"
-        putRelay(frame)
-        firstSeenGroup(frame)
-    }
-
     // The sender releases the key of one sealed message to the recipient's device.
     // It can be sent again if the first one did not arrive.
     fun sendUnlock(sealId: String) {
@@ -2339,17 +2202,6 @@ class Core private constructor(private val appCtx: Context) {
                     return@Thread
                 }
                 val openBody = MeshCrypto.openBody(ub(sealId), sent.key)
-                if (sent.room != null) {
-                    // Group: the code goes into the room, so everyone in it can open the message.
-                    if (!groupMode || groupName != sent.room || groupPass.isEmpty()) {
-                        say("[!] Join room ${sent.room} again to send the unlock code", YEL)
-                        return@Thread
-                    }
-                    sendGroupBody(sent.room, groupPass, openBody)
-                    replaceSealItem(sealId, 2) { it.copy(sealState = 2) }
-                    say("[ok] Unlock code sent to room ${sent.room}", GREEN)
-                    return@Thread
-                }
                 val wrapped = wrapDirect(sent.recip, openBody) ?: return@Thread
                 putRelay(wrapped, relayKey(wrapped))
                 replaceSealItem(sealId, 2) { it.copy(sealState = 2) }
@@ -2446,84 +2298,6 @@ class Core private constructor(private val appCtx: Context) {
         }
     }
 
-    // GRP|ecKey|room|timestamp|body|signature
-    private fun handleGroupLine(line: String, p: List<String>) {
-        val senderKey = p[1]
-        val room = p[2]
-        val ts = p[3].toLongOrNull() ?: return
-        val body = p[4]
-
-        val myRoom = groupName
-        val pass = groupPass
-        if (room != myRoom) return
-
-        // The sender must prove possession of the EC key they claim.
-        val senderDer = ub(senderKey)
-        if (senderDer.isEmpty() || senderDer.size > 200) return
-        val gsig = ub(p[5])
-        if (gsig.isEmpty() || gsig.size > 100) return
-        // Cheap freshness check first; the timestamp is also covered by the signature.
-        if (!MeshCrypto.timestampFresh(ts)) return
-        if (!MeshCrypto.verifyGroup(senderDer, room, body, ts, gsig)) return
-        val pqSig = p.getOrNull(6)?.let { ub(it) } ?: ByteArray(0)
-        val signed = MeshCrypto.grpSigInput(senderDer, room, body, ts)
-        if (!PqSign.accepts(pqKeyOf(senderKey), signed, pqSig)) return
-
-        val msgText: String
-        if (body.startsWith("E6:") || body.startsWith("E5:")) {
-            if (pass.isEmpty()) return
-            msgText = MeshCrypto.groupOpenArgon2(
-                myRoom, pass, body.substring(3), double = body.startsWith("E6:"), padded = true
-            ) ?: return
-        } else if (body.startsWith("E4:")) {
-            if (pass.isEmpty()) return
-            msgText = MeshCrypto.groupOpenArgon2(myRoom, pass, body.substring(3), double = true) ?: return
-        } else if (body.startsWith("E2:")) {
-            if (pass.isEmpty()) return
-            msgText = MeshCrypto.groupOpenArgon2(myRoom, pass, body.substring(3), double = false) ?: return
-        } else if (body.startsWith("E3:")) {
-            if (pass.isEmpty()) return
-            msgText = MeshCrypto.groupOpenLegacy(myRoom, pass, body.substring(3), double = true) ?: return
-        } else if (body.startsWith("E:")) {
-            if (pass.isEmpty()) return
-            msgText = MeshCrypto.groupOpenLegacy(myRoom, pass, body.substring(2), double = false) ?: return
-        } else if (body.startsWith("P:")) {
-            if (pass.isNotEmpty()) return
-            val bytes = ub(body.substring(2))
-            if (bytes.isEmpty() || bytes.size > MAX_BYTES) return
-            msgText = String(bytes, Charsets.UTF_8)
-        } else {
-            return
-        }
-
-        // A sealed message is longer than its text: the limit applies to the text inside.
-        val limit = if (msgText.startsWith(MeshCrypto.SEAL_PREFIX)) MAX_SEALED_BODY else MAX_BYTES
-        if (msgText.isEmpty() || msgText.toByteArray(Charsets.UTF_8).size > limit) return
-        if (!firstSeenGroup(line)) return
-
-        val whoLabel = "${cleanName(room).ifEmpty { room }} • ${fpShort(senderKey)}"
-        MeshCrypto.parseSeal(msgText)?.let { (id, blob) ->
-            // Only an encrypted room can carry sealed messages.
-            if (pass.isNotEmpty()) handleSealed(senderKey, id, blob, whoLabel)
-            return
-        }
-        MeshCrypto.parseOpen(msgText)?.let { (id, key) ->
-            if (pass.isNotEmpty()) handleUnlock(senderKey, id, key)
-            return
-        }
-
-        lastMsg = msgText
-        val isVer = synchronized(verified) { senderKey in verified }
-        pushItem(
-            ChatItem(
-                kind = 1,
-                who = whoLabel,
-                text = msgText,
-                tag = if (isVer) GREEN else YEL
-            )
-        )
-    }
-
     fun onWireLine(raw: String) {
         val line = raw.trim()
         if (line.isEmpty() || line.length > MAX_LINE_CHARS) return
@@ -2546,12 +2320,8 @@ class Core private constructor(private val appCtx: Context) {
             "EPOCH" -> {
                 if (p.size == 8) learnEpoch(line, p)
             }
-            "GRP" -> {
-                // GRP|ecKey|room|timestamp|body|signature[|mlDsaSignature]
-                if (p.size in 6..7 && groupMode) {
-                    handleGroupLine(line, p)
-                }
-            }
+            // Group chat was removed. Frames from older apps are dropped, not relayed.
+            "GRP" -> {}
             else -> {
                 val versioned = (p.size == 9 && p[0] == "D" && p[1] == "2") ||
                     (p.size == 10 && p[0] == "D" && p[1] == "3")
@@ -3018,13 +2788,7 @@ class Core private constructor(private val appCtx: Context) {
                 val relaySnap = synchronized(relayStore) { relayStore.snapshot() }
                 for (rawLine in relaySnap) {
                     val parts = rawLine.split("|")
-                    if (parts[0] == "GRP") {
-                        // Do not forward group frames that are already outside the time window.
-                        val gts = parts.getOrNull(3)?.toLongOrNull()
-                        if (parts.size in 6..7 && gts != null && MeshCrypto.timestampFresh(gts)) {
-                            writer.write("$rawLine\n")
-                        }
-                    } else if (
+                    if (
                         parts.size == 6 ||
                         (parts.size == 9 && parts[0] == "D" && parts[1] == "2") ||
                         (parts.size == 10 && parts[0] == "D" && parts[1] == "3")
@@ -3101,6 +2865,8 @@ class Core private constructor(private val appCtx: Context) {
         private const val SEAL_MAP_MAX = 256
         // 4000 bytes of text, padded and encrypted, as a sealed body.
         private const val MAX_SEALED_BODY = 8000
+        private const val KEY_CARD_PREFIX = "MC-KEY:"
+        private const val TEXT_MSG_PREFIX = "MC-MSG:"
         private const val MAX_FRAMES = 1000
         private const val DIRECT_SEEN_MAX = 2048
         private const val HOUR_MS = 60L * 60 * 1000

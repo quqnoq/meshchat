@@ -12,8 +12,8 @@
 | Post-quantum key agreement | ML-KEM-768 or ML-KEM-1024 (FIPS 203), BouncyCastle |
 | Key derivation (direct messages) | Versioned HKDF-SHA256 over ECDH || ML-KEM |
 | Message encryption | AES-256-GCM; ChaCha20-Poly1305 inner layer (on by default) |
-| New group key from passphrase | Argon2id, 32 MiB, 3 iterations, random 16-byte salt |
-| Legacy group messages | PBKDF2-HMAC-SHA256, 600,000 iterations (read-only compatibility) |
+| Recovery phrase (optional) | BIP-39, 12 words |
+| App password (optional, screen lock) | Argon2id, 32 MiB, 3 iterations, random 16-byte salt |
 | Private key storage | AES-256-GCM wrapping key in Android Keystore; StrongBox preferred |
 
 ## Direct messages
@@ -102,6 +102,14 @@ keys that have since been deleted. What it does not give:
 Cost: one more EPOCH announcement per connection (about 8 KB), and up to two extra
 trial decryptions for a packet that is not for the phone.
 
+## Messages through another app
+
+A direct message can be copied as `MC-MSG:` text and sent through another app such as
+WhatsApp; only the recipient's phone can open it. `MC-KEY:` text carries the signed
+public keys for contacts who never met over Bluetooth. A pasted message must be opened
+within 40 hours (radio packets: 12). It is encrypted to the long-term keys, so it has no
+forward secrecy. The carrying app still sees who sent text to whom, and when.
+
 ## Contacts and verification
 
 Devices announce themselves with a `PUB` frame: name, EC public key, ML-KEM
@@ -113,17 +121,16 @@ person is. Names are self-chosen, so an unverified contact can pretend to be
 anyone. Compare fingerprints in person or over another trusted channel and
 mark the contact as verified (shown with a check mark).
 
-## Group chat
+## Recovery phrase
 
-New group messages derive a key with Argon2id and a fresh random salt carried
-with the ciphertext. `E5:` messages use AES-256-GCM; `E6:` messages use
-ChaCha20-Poly1305 inside AES-256-GCM with separate HKDF-derived keys. In both,
-the text is padded to 256, 512, 2048 or 4096 bytes before encryption. The
-unpadded `E2:`/`E4:` frames and the PBKDF2 `E:`/`E3:` frames remain readable.
-Older app versions cannot read `E5:`/`E6:` messages.
+Identity keys are random by default. From the menu they can instead be derived
+from a 12-word BIP-39 phrase (128 bits). The BIP-39 seed (no extra passphrase)
+goes through HMAC-SHA512 with a separate label for each key: EC, ML-KEM-768,
+ML-KEM-1024 and ML-DSA-65. The same phrase always gives the same keys.
 
-If no passphrase is set, group messages are sent **unencrypted**. The app
-shows a warning.
+The phrase is not stored. Daily epoch keys are not derived from it. Anyone who
+learns the phrase can recreate the identity keys, and with them read messages
+that were encrypted to the long-term keys.
 
 ## Storage
 
@@ -153,21 +160,24 @@ shows a warning.
   long-term keys: if those keys are extracted from a phone, recorded traffic can be
   decrypted. With the switch on (the default) on both phones, only traffic encrypted to epoch keys
   that still exist (at most about two days) is exposed.
-- **Post-quantum signatures (experimental).** Announcements, direct messages
-  and group messages also carry an ML-DSA-65 signature. It is required only
+- **Post-quantum signatures (experimental).** Announcements and direct messages
+  also carry an ML-DSA-65 signature. It is required only
   from senders whose ML-DSA key this phone has already stored. The first key
   seen is kept. The verify dialog shows a SHA-256 fingerprint of it next to the
-  EC fingerprint, and both must be compared. The contact PIN and QR code still
-  cover only the EC key, and a contact verified before its ML-DSA key arrived
+  EC fingerprint, and both must be compared. The QR code also carries a SHA-256 of the
+  ML-DSA key, and a key that does not match is rejected. A typed PIN still
+  covers only the EC key, and a contact verified before its ML-DSA key arrived
   is not covered for that key (the dialog says so). So an attacker able to
   break ECDSA before the first exchange could substitute a key for a contact
   whose ML-DSA fingerprint has not been compared.
 - **Kuznyechik layer (experimental).** On by default: Kuznyechik-CTR with
-  HMAC-Streebog-256 inside AES-GCM, for group messages and for direct messages
+  HMAC-Streebog-256 inside AES-GCM, for direct messages
   to contacts that announced support. It is a custom composition that has not
-  been reviewed, and it adds nothing against weak passphrases or stolen keys.
+  been reviewed, and it adds nothing against stolen keys.
+- **A PIN is not verification.** Adding a contact by PIN or QR code does not mark it
+  verified. Compare both fingerprints in the verify dialog first.
 - **First-contact trust.** Unverified contacts can be impersonated.
-- **Replay.** Direct and group messages carry a signed timestamp and are refused
+- **Replay.** Direct messages carry a signed timestamp and are refused
   outside a 12-hour window (10 minutes into the future). Inside that window the
   duplicate memory (up to 2048 packet hashes) rejects repeats, and it now survives
   an app restart: only the SHA-256 of each packet and the hour it was seen are
@@ -215,12 +225,7 @@ shows a warning.
   rather than the Android Bluetooth name. Contact-directory forwarding is
   disabled by default and can be enabled in the menu; public keys still have
   to be announced to establish direct chats. Bluetooth itself may expose
-  transport metadata, and group frames still reveal the room name and sender
-  key.
-- **Group passphrases.** New frames use per-message random Argon2id salts, but
-  weak passphrases remain vulnerable to offline guessing. Historical PBKDF2
-  frames used a salt derived from the room name. Everyone with the passphrase
-  can read group messages, and members cannot be removed.
+  transport metadata.
 - **Compromised phone.** Malware or a rooted device can read messages and
   keys.
 
@@ -230,9 +235,8 @@ shows a warning.
 2. A per-hop way to authenticate TTL (the ID is already 64-bit and signed, and TTL can no longer be raised by a relay).
 3. Replay protection that survives restarts (done for the duplicate memory). Per-sender counters were considered and judged not worth a format change: a packet replayed to a phone that never saw it cannot be told from a delayed delivery, and the 12-hour window plus the duplicate memory already cover the rest.
 4. Per-message forward secrecy (one-time prekeys or a ratchet). Daily epoch keys are done, see above.
-5. Stronger group keys (random salt, per-member keys).
-6. Include the ML-DSA key in the verified fingerprint. Partly done: the verify dialog shows and asks to compare its SHA-256. Still open: one combined fingerprint, the ML-DSA key in the PIN and QR code, and remembering which ML-DSA key a contact was verified with.
-7. Independent review of the crypto code.
+5. Include the ML-DSA key in the verified fingerprint. Partly done: the verify dialog shows and asks to compare its SHA-256. Still open: one combined fingerprint, the ML-DSA key in the typed PIN, and remembering which ML-DSA key a contact was verified with.
+6. Independent review of the crypto code.
 
 ## Reporting vulnerabilities
 

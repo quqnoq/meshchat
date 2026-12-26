@@ -69,3 +69,27 @@ class PeerBuckets(
         }
     }
 }
+
+// Which pasted messages were already opened, kept a little longer (41 hours) than such a
+// message stays valid. Each entry is "hash|hour".
+class CarriedSeen(saved: Set<String>, private val keepHours: Long = 41L, private val max: Int = 2048) {
+    private val entries = LinkedHashMap<String, Long>()
+
+    init {
+        saved.mapNotNull { raw ->
+            val i = raw.lastIndexOf('|')
+            val hour = if (i > 0) raw.substring(i + 1).toLongOrNull() else null
+            if (hour == null) null else raw.substring(0, i) to hour
+        }.sortedBy { it.second }.forEach { entries[it.first] = it.second }
+    }
+
+    fun add(id: String, nowHour: Long): Boolean {
+        entries.values.removeAll { nowHour - it > keepHours }
+        if (id in entries) return false
+        entries[id] = nowHour
+        while (entries.size > max) entries.remove(entries.keys.first())
+        return true
+    }
+
+    fun save(): Set<String> = entries.map { "${it.key}|${it.value}" }.toSet()
+}

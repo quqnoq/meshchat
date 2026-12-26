@@ -31,10 +31,10 @@ layers (`EpochKeysTest`, `SealedMessageTest`, `PqSignTest`, `GostLayerTest`,
 
 - **`MeshCrypto`**: a stateless object with all cryptographic functions
   (key generation, ML-KEM, signatures, key derivation, packet wrap and
-  open, group encryption). See [security.md](security.md).
+  open). See [security.md](security.md).
 - **`Core`**: a singleton that owns the state of the app:
   - identity keys (EC and ML-KEM), loaded or created on first start
-  - settings (theme, accent color, language, app lock, group mode)
+  - settings (theme, accent color, language, app lock)
   - contacts with their public keys, signatures and verified marks
   - the relay queue and duplicate-detection memory
   - the Bluetooth server and client threads
@@ -49,10 +49,10 @@ messages, `onContacts` for contact changes).
 |---|---|
 | Private keys (identity and epoch keys) | Saved, encrypted with an Android Keystore key. Epoch keys are deleted 43 hours after creation |
 | Public keys, contacts, signatures, verified marks, contacts' epoch announcements | Saved in app preferences |
-| Settings (theme, accent, language, app lock, group name, group mode, forward secrecy switch) | Saved in app preferences |
+| Settings (theme, accent, language, app lock, forward secrecy switch) | Saved in app preferences |
 | Duplicate memory | Only the SHA-256 of each packet and the hour it was seen, up to 2048 entries, kept 13 hours, also across restarts |
 | Profile photo | Saved as a file in the app's private folder |
-| Group passphrase | **Never saved**; must be entered again after a restart |
+| Recovery phrase | **Never saved** |
 | Chat history, relay queue | RAM only, lost when the app closes |
 
 ## Message flow
@@ -69,7 +69,7 @@ messages, `onContacts` for contact changes).
 **Receiving**
 
 1. A frame arrives during a Bluetooth exchange and goes to `onWireLine`.
-2. `PUB` frames update contacts, `GRP` frames are handled as group messages,
+2. `PUB` frames update contacts, `GRP` frames from older versions are dropped,
    anything else is treated as a direct packet.
 3. A direct packet is checked for duplicates, queued, and decrypted if it
    is addressed to this device.

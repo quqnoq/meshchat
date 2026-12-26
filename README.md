@@ -33,14 +33,15 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 - **Direct chat:** end-to-end encryption with ECDH (`secp256r1`) + ML-KEM-768 (optional ML-KEM-1024) through versioned HKDF-SHA256, then AES-256-GCM. A ChaCha20-Poly1305 inner layer with an independent key is on by default for contacts that support it. New and legacy direct-message formats remain readable; packet padding reduces exact-length leakage
 - **Daily forward secrecy** (on by default, can be switched off): each phone makes new epoch keys every 24 hours and deletes the private halves about 43 hours later. Messages to contacts that also support it are encrypted to those keys, so keys taken from a phone later cannot open older recorded traffic. This is per day, not per message; see [docs/security.md](docs/security.md)
 - **Signed messages:** every direct message is signed with the sender's identity key (ECDSA, SHA-256) inside the encrypted payload. The signature covers the packet ID, the recipient, the sender and the message, so messages cannot be forged, altered or redirected to another recipient
-- **Signed announcements and group messages:** a contact announcement (name, EC key and ML-KEM key) and every group message are signed with the sender's identity key and checked before they are accepted
+- **Signed announcements:** a contact announcement (name, EC key and ML-KEM key) is signed with the sender's identity key and checked before it is accepted
 - **Fingerprint verification** (`VERIFY` / `UNVERIFY`): sender names are shown in green with a ✓ only after you verify the contact; unverified senders are shown in yellow
-- **Group rooms:** new passphrase-protected messages use Argon2id with a fresh random salt and AES-256-GCM; a ChaCha20-Poly1305 inner layer is on by default. Legacy PBKDF2 messages remain readable. Rooms without a passphrase are sent **unencrypted** and the app warns you
+- **Copy and paste:** for contacts out of Bluetooth range, an encrypted message can be copied and sent through another app such as WhatsApp. To open one, share it to MeshChat, or copy it and open MeshChat
+- **Recovery phrase:** identity keys can be created from a 12-word BIP-39 phrase and restored on another phone
 - Identity private keys (EC and ML-KEM) are wrapped with an Android Keystore AES-256-GCM key, preferring StrongBox where available; Android cloud backup is disabled
 - Contact directory forwarding is disabled by default; local chat history remains in memory and is not stored in a database
 - Background Bluetooth mesh service (`MeshService`) with a relay store for multi-hop forwarding of direct messages across paired devices
-- Duplicate message suppression for both direct and group messages
-- Encrypted group messages are padded to fixed sizes, and queued messages are sent after a random delay (adjustable or off in the menu)
+- Duplicate message suppression
+- Queued messages are sent after a random delay (adjustable or off in the menu)
 
 ### Appearance
 
@@ -52,6 +53,7 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
 ### Privacy and security
 
 - Optional device-credential app lock
+- Optional app password, stored as an Argon2id hash. It locks the screen; it does not encrypt the keys
 - Screenshots and screen recording are blocked inside the app (`FLAG_SECURE`)
 - Automatic clipboard wipe 30 seconds after copying a message
 - Multi-language support (EN, ID, RU, DE)
@@ -83,9 +85,10 @@ Download the APK from the [GitHub Releases page](https://github.com/quqnoq/meshc
    - type your friend's PIN (`XXXX-XXXX-XXXX`) in the dialog
    - type `/add XXXX-XXXX-XXXX` in the chat input. `/pin` shows your own PIN
 3. **Verify the contact.** Open the contact's verify dialog, compare the fingerprint with your friend over another channel (in person, ideally), then tap **VERIFY ✓**. Until then the name is shown in yellow and could be an impersonator.
-4. **Send messages.** Direct messages go to one contact and may be relayed over other paired phones. Group messages use a room name and passphrase; a room without a passphrase is sent **unencrypted**.
+4. **Send messages.** Direct messages go to one contact and may be relayed over other paired phones.
 5. **Profile.** Tap your username to change it, or to set or remove a profile photo. The photo is stored only on your phone.
-6. **Menu.** Theme, accent color, language, delivery confirmation (✓✓), forward secrecy (daily keys), contact directory sharing and the send delay are set there.
+6. **Recovery phrase (optional).** Open it from the menu, write the 12 words on paper and type them back. This replaces your identity, so contacts have to add and verify you again. Anyone who has the words can pose as you.
+7. **Menu.** Theme, accent color, language, delivery confirmation (✓✓), forward secrecy (daily keys), contact directory sharing and the send delay are set there.
 
 ## Documentation
 

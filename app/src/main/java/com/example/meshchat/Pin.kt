@@ -20,3 +20,6 @@ fun cleanPin(s: String): String =
     s.uppercase()
         .replace('O', '0').replace('I', '1').replace('L', '1')
         .filter { it.isLetterOrDigit() }
+
+// Fingerprint of an EC public key, computed the same way for my key and a contact's key.
+fun fpEc(pubDer: ByteArray): String = fpFull(MessageDigest.getInstance("SHA-256").digest(pubDer))

@@ -17,7 +17,7 @@ object Padding {
     // never read, by this version or by older ones.
     fun pad(data: ByteArray): ByteArray = data.copyOf(paddedSize(data.size))
 
-    // For group text, which has no length of its own: [2-byte length][text][zeros].
+    // For sealed text, which has no length of its own: [2-byte length][text][zeros].
     fun frameText(text: ByteArray): ByteArray {
         require(text.size <= 0xFFFF)
         val out = ByteArray(paddedSize(text.size + 2))
