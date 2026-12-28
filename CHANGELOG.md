@@ -14,6 +14,12 @@ the notable changes between builds.
 
 - Menus, dialogs and notices that stayed in English now follow the Indonesian
   language setting.
+- Text that was always Indonesian now follows the language setting and is shown
+  in English otherwise.
+
+### Changed
+
+- English is the default language. A language already chosen in the app is kept.
 
 ### Added
 

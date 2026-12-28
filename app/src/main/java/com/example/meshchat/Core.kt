@@ -940,7 +940,7 @@ class Core private constructor(private val appCtx: Context) {
     var accentIdx: Int = -1
 
     @Volatile
-    var lang: Lang = Lang.ID
+    var lang: Lang = Lang.EN
 
     @Volatile
     var appLock: Boolean = false
@@ -954,8 +954,8 @@ class Core private constructor(private val appCtx: Context) {
     init {
         themeIdx = prefs.getInt("theme_idx", 0).coerceIn(0, THEMES.size - 1)
         accentIdx = prefs.getInt("accent_idx", -1)
-        lang = runCatching { Lang.valueOf(prefs.getString("lang", Lang.ID.name) ?: Lang.ID.name) }
-            .getOrDefault(Lang.ID)
+        lang = runCatching { Lang.valueOf(prefs.getString("lang", Lang.EN.name) ?: Lang.EN.name) }
+            .getOrDefault(Lang.EN)
         appLock = prefs.getBoolean("app_lock", false)
         shareContactDirectory = prefs.getBoolean("share_contact_directory", false)
         soundOn = prefs.getBoolean("sound_on", true)
@@ -1641,7 +1641,7 @@ class Core private constructor(private val appCtx: Context) {
         }
         for (key in wrong) {
             setVerified(key, false)
-            say("[!] Kunci ML-DSA ${label(key)} tidak cocok dengan kode QR, sudah dihapus. Verifikasi ulang", YEL)
+            say(tr("[!] Kunci ML-DSA ${label(key)} tidak cocok dengan kode QR, sudah dihapus. Verifikasi ulang", "[!] ML-DSA key of ${label(key)} does not match the QR code and was removed. Verify again"), YEL)
         }
     }
 
@@ -1659,7 +1659,7 @@ class Core private constructor(private val appCtx: Context) {
         if (!PqSign.verify(pqPub, data, ub(p[5]))) return
         val expected = expectedPq(cleanPin(pinOf(ecDer)))
         if (expected != null && expected != QrCode.pqHash(pqPub)) {
-            say("[!] Kunci ML-DSA $name tidak cocok dengan kode QR, ditolak", YEL)
+            say(tr("[!] Kunci ML-DSA $name tidak cocok dengan kode QR, ditolak", "[!] ML-DSA key of $name does not match the QR code, rejected"), YEL)
             return
         }
         synchronized(contacts) {
@@ -1779,7 +1779,7 @@ class Core private constructor(private val appCtx: Context) {
     // Returns the text to copy, or null (after telling the user why).
     fun exportMessage(text: String, recip: String): String? {
         if (text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
-            say("[!] Pesan terlalu panjang (maksimum $MAX_BYTES byte)", YEL)
+            say(tr("[!] Pesan terlalu panjang (maksimum $MAX_BYTES byte)", "[!] Message too long (maximum $MAX_BYTES bytes)"), YEL)
             return null
         }
         val wrapped = wrapDirect(recip, text, carried = true) ?: return null
@@ -1798,9 +1798,9 @@ class Core private constructor(private val appCtx: Context) {
                     val key = lines.firstOrNull { it.startsWith("PUB|") }?.split("|")?.getOrNull(2)
                     lines.forEach { onWireLine(it) }
                     if (key != null && synchronized(contacts) { key in contacts }) {
-                        say("[ok] Kontak: ${label(key)}. PIN: ${pinOf(ub(key))}. Lalu buka verifikasi kontak dan cocokkan kedua sidik jari", GREEN)
+                        say(tr("[ok] Kontak: ${label(key)}. PIN: ${pinOf(ub(key))}. Lalu buka verifikasi kontak dan cocokkan kedua sidik jari", "[ok] Contact: ${label(key)}. PIN: ${pinOf(ub(key))}. Now open contact verification and compare both fingerprints"), GREEN)
                     } else {
-                        say("[!] Kunci tidak bisa dibaca. Salin seluruh teksnya", YEL)
+                        say(tr("[!] Kunci tidak bisa dibaca. Salin seluruh teksnya", "[!] The key could not be read. Copy the whole text"), YEL)
                     }
                 }
                 clip.contains(TEXT_MSG_PREFIX) -> {
@@ -1812,11 +1812,11 @@ class Core private constructor(private val appCtx: Context) {
                     }
                     val rk = relayKey(line)
                     if (opened == null || rk == null) {
-                        say("[!] Tidak bisa dibuka: bukan untuk HP ini, sudah lewat 40 jam, atau teksnya terpotong", YEL)
+                        say(tr("[!] Tidak bisa dibuka: bukan untuk HP ini, sudah lewat 40 jam, atau teksnya terpotong", "[!] Cannot open: not for this phone, older than 40 hours, or the text is cut off"), YEL)
                         return
                     }
                     if (!firstCarried(rk) || !firstSeenIn(seenDirect, rk, DIRECT_SEEN_MAX)) {
-                        say("[!] Pesan ini sudah pernah dibuka", YEL)
+                        say(tr("[!] Pesan ini sudah pernah dibuka", "[!] This message was already opened"), YEL)
                         return
                     }
                     val senderKey = b64(opened.senderDer)
@@ -1829,10 +1829,10 @@ class Core private constructor(private val appCtx: Context) {
                         )
                     )
                 }
-                else -> say("[!] Salin dulu teks MeshChat dari WA", YEL)
+                else -> say(tr("[!] Salin dulu teks MeshChat dari WA", "[!] First copy the MeshChat text from WhatsApp"), YEL)
             }
         } catch (_: Exception) {
-            say("[!] Teks tidak bisa dibaca", YEL)
+            say(tr("[!] Teks tidak bisa dibaca", "[!] The text could not be read"), YEL)
         }
     }
 
@@ -1842,7 +1842,7 @@ class Core private constructor(private val appCtx: Context) {
     private fun handlePinCommand(text: String): Boolean {
         val parts = text.trim().split(Regex("\\s+"), limit = 2)
         when (parts[0].lowercase()) {
-            "/pin" -> say("[ok] PIN saya: ${pinOf(ident.pubDer)}", GREEN)
+            "/pin" -> say(tr("[ok] PIN saya: ${pinOf(ident.pubDer)}", "[ok] My PIN: ${pinOf(ident.pubDer)}"), GREEN)
             "/add" -> {
                 val want = cleanPin(parts.getOrElse(1) { "" })
                 if (want.length != 12) {
@@ -1865,7 +1865,7 @@ class Core private constructor(private val appCtx: Context) {
     // A matching PIN only finds the contact. It is short and does not cover the ML-DSA key,
     // so the ✓ is given only in the verify dialog, after both fingerprints were compared.
     private fun sayFound(key: String) {
-        say("[ok] Kontak: ${label(key)}. Buka verifikasi kontak dan cocokkan kedua sidik jari", GREEN)
+        say(tr("[ok] Kontak: ${label(key)}. Buka verifikasi kontak dan cocokkan kedua sidik jari", "[ok] Contact: ${label(key)}. Open contact verification and compare both fingerprints"), GREEN)
     }
 
     // ---------- PIN connect ----------
@@ -1925,13 +1925,13 @@ class Core private constructor(private val appCtx: Context) {
             val on = lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
                 lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
             if (!on) {
-                say("[!] Nyalakan Lokasi dulu, lalu coba lagi", YEL)
+                say(tr("[!] Nyalakan Lokasi dulu, lalu coba lagi", "[!] Turn on Location first, then try again"), YEL)
                 return
             }
         }
         synchronized(lockObj) {
             if (pinSearching) {
-                say("[..] Pencarian PIN masih berjalan", DIM)
+                say(tr("[..] Pencarian PIN masih berjalan", "[..] PIN search is still running"), DIM)
                 return
             }
             pinSearching = true
@@ -1969,13 +1969,13 @@ class Core private constructor(private val appCtx: Context) {
                 }
                 try {
                     say(
-                        if (round == 1) "[..] Mencari HP teman (HP teman harus terlihat)..."
-                        else "[..] Mencari lagi...",
+                        if (round == 1) tr("[..] Mencari HP teman (HP teman harus terlihat)...", "[..] Looking for your friend's phone (it must be visible)...")
+                        else tr("[..] Mencari lagi...", "[..] Searching again..."),
                         DIM
                     )
                     adapter.cancelDiscovery()
                     if (!adapter.startDiscovery()) {
-                        say("[!] Pencarian gagal. Cek izin dan Lokasi", YEL)
+                        say(tr("[!] Pencarian gagal. Cek izin dan Lokasi", "[!] Search failed. Check permissions and Location"), YEL)
                         return
                     }
                     done.await(15, TimeUnit.SECONDS)
@@ -1992,7 +1992,7 @@ class Core private constructor(private val appCtx: Context) {
                         if (it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.PHONE) 0 else 1
                     }
                 for ((n, dev) in devices.withIndex()) {
-                    say("[..] Mencoba HP ${n + 1} dari ${devices.size}...", DIM)
+                    say(tr("[..] Mencoba HP ${n + 1} dari ${devices.size}...", "[..] Trying phone ${n + 1} of ${devices.size}..."), DIM)
                     val peer = try {
                         val sock = connectTimed(dev, 8_000L)
                         exchange(sock, isClient = true)
@@ -2008,9 +2008,9 @@ class Core private constructor(private val appCtx: Context) {
                     wrongPeer.add(dev.address)
                 }
             }
-            say("[!] PIN tidak ketemu. HP teman harus dekat, MeshChat terbuka, dan 'terlihat'", YEL)
+            say(tr("[!] PIN tidak ketemu. HP teman harus dekat, MeshChat terbuka, dan 'terlihat'", "[!] PIN not found. Your friend's phone must be nearby, visible, with MeshChat open"), YEL)
         } catch (_: Exception) {
-            say("[!] Pencarian gagal. Cek izin Bluetooth dan Lokasi", YEL)
+            say(tr("[!] Pencarian gagal. Cek izin Bluetooth dan Lokasi", "[!] Search failed. Check Bluetooth and Location permissions"), YEL)
         } finally {
             pinSearching = false
         }

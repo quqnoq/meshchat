@@ -352,7 +352,7 @@ class MainActivity : Activity(), UiHook {
         core.pendingShare = null
         offeredClip = text.hashCode()
         // Any app can send a share, so nothing is opened without a tap.
-        if (core.isCarriedText(text)) offerText("Ada teks MeshChat yang dibagikan. Buka sekarang?", text)
+        if (core.isCarriedText(text)) offerText(core.tr("Ada teks MeshChat yang dibagikan. Buka sekarang?", "MeshChat text was shared with you. Open it now?"), text)
     }
 
     private fun offerText(message: String, text: String) {
@@ -360,8 +360,8 @@ class MainActivity : Activity(), UiHook {
         activeDialog = AlertDialog.Builder(this)
             .setTitle("MeshChat")
             .setMessage(message)
-            .setPositiveButton("BUKA") { _, _ -> Thread { core.importText(text) }.start() }
-            .setNegativeButton("BATAL", null)
+            .setPositiveButton(core.tr("BUKA", "OPEN")) { _, _ -> Thread { core.importText(text) }.start() }
+            .setNegativeButton(core.tr("BATAL", "CANCEL"), null)
             .show()
     }
 
@@ -379,7 +379,7 @@ class MainActivity : Activity(), UiHook {
         val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: return
         if (!core.isCarriedText(text) || text.hashCode() == offeredClip) return
         offeredClip = text.hashCode()
-        offerText("Ada teks MeshChat yang disalin. Buka sekarang?", text)
+        offerText(core.tr("Ada teks MeshChat yang disalin. Buka sekarang?", "You copied MeshChat text. Open it now?"), text)
     }
 
     override fun onPause() {
@@ -1078,7 +1078,7 @@ class MainActivity : Activity(), UiHook {
         // Long distance: the MeshChat logo opens copy and paste through WhatsApp.
         val waIv = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
-            contentDescription = "Kirim jarak jauh lewat WA"
+            contentDescription = core.tr("Kirim jarak jauh lewat WA", "Send long distance via WhatsApp")
             setPadding(dp(4), dp(4), dp(4), dp(4))
             isClickable = true
             isFocusable = true
@@ -1172,7 +1172,7 @@ class MainActivity : Activity(), UiHook {
         }
         if (keys.isEmpty()) {
             listBox.addView(TextView(this).apply {
-                text = "Belum ada kontak. Pastikan HP teman sudah dipasangkan (pair) di Bluetooth dan MeshChat terbuka, atau tambah lewat PIN."
+                text = core.tr("Belum ada kontak. Pastikan HP teman sudah dipasangkan (pair) di Bluetooth dan MeshChat terbuka, atau tambah lewat PIN.", "No contacts yet. Pair your friend's phone over Bluetooth with MeshChat open, or add them by PIN.")
                 textSize = 13f
                 setTextColor(theme().sub)
                 setPadding(dp(6), dp(10), dp(6), dp(10))
@@ -1235,7 +1235,7 @@ class MainActivity : Activity(), UiHook {
         menuItems.add(core.tr("Lapisan Kuznyechik (GOST): ${if (core.gostLayer) "ON" else "OFF"}", "Kuznyechik (GOST) layer: ${if (core.gostLayer) "ON" else "OFF"}"))
 
         val soundIndex = menuItems.size
-        menuItems.add("Nada dering: ${if (core.soundOn) "ON" else "OFF"}")
+        menuItems.add(core.tr("Nada dering: ${if (core.soundOn) "ON" else "OFF"}", "Ringtone: ${if (core.soundOn) "ON" else "OFF"}"))
 
         val ackIndex = menuItems.size
         menuItems.add(
@@ -1262,10 +1262,10 @@ class MainActivity : Activity(), UiHook {
         menuItems.add(if (l == Lang.ID) "Pesan lewat WA (salin/tempel)" else "Copy/paste messages (WhatsApp)")
 
         val phraseIndex = menuItems.size
-        menuItems.add("Frasa pemulihan (BIP-39)")
+        menuItems.add(core.tr("Frasa pemulihan (BIP-39)", "Recovery phrase (BIP-39)"))
 
         val passwordIndex = menuItems.size
-        menuItems.add(if (core.hasAppPassword()) "Kata sandi aplikasi: ON" else "Kata sandi aplikasi: OFF")
+        menuItems.add(if (core.hasAppPassword()) core.tr("Kata sandi aplikasi: ON", "App password: ON") else core.tr("Kata sandi aplikasi: OFF", "App password: OFF"))
 
         // One color per group of settings, so the list is easy to scan.
         val t = theme()
@@ -1328,7 +1328,7 @@ class MainActivity : Activity(), UiHook {
                 } else if (which == soundIndex) {
                     core.updateSound(!core.soundOn)
                     core.say(
-                        if (core.soundOn) "[ok] Nada dering menyala" else "[ok] Nada dering mati",
+                        if (core.soundOn) core.tr("[ok] Nada dering menyala", "[ok] Ringtone on") else core.tr("[ok] Nada dering mati", "[ok] Ringtone off"),
                         GREEN
                     )
                 } else if (which == gostIndex) {
@@ -1399,13 +1399,13 @@ class MainActivity : Activity(), UiHook {
     private fun waDialog() {
         if (locked || isFinishing || isDestroyed) return
         val items = arrayOf(
-            "1. Salin kunci saya",
-            "2. Kunci pesan di kotak teks, lalu salin",
-            "3. Tempel dari WA"
+            core.tr("1. Salin kunci saya", "1. Copy my key"),
+            core.tr("2. Kunci pesan di kotak teks, lalu salin", "2. Encrypt the message in the text box, then copy"),
+            core.tr("3. Tempel dari WA", "3. Paste from WhatsApp")
         )
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setCustomTitle(dialogTitle("Jarak jauh (lewat WA)"))
+            .setCustomTitle(dialogTitle(core.tr("Jarak jauh (lewat WA)", "Long distance (via WhatsApp)")))
             .setItems(items) { _, i ->
                 when (i) {
                     0 -> Thread {
@@ -1416,7 +1416,7 @@ class MainActivity : Activity(), UiHook {
                         val text = msg.text.toString().trim().take(MAX_MSG_LEN)
                         val key = selectedKey()
                         if (text.isEmpty() || key == null) {
-                            core.say("[!] Pilih kontak (mode kontak) dan tulis pesannya dulu", YEL)
+                            core.say(core.tr("[!] Pilih kontak (mode kontak) dan tulis pesannya dulu", "[!] First pick a contact (contact mode) and type the message"), YEL)
                         } else {
                             Thread {
                                 val out = core.exportMessage(text, key)
@@ -1442,7 +1442,7 @@ class MainActivity : Activity(), UiHook {
     private fun copyForSharing(value: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("meshchat", value))
-        core.say("[ok] Disalin. Tempel di WA", GREEN)
+        core.say(core.tr("[ok] Disalin. Tempel di WA", "[ok] Copied. Paste it in WhatsApp"), GREEN)
     }
 
     // ---------- colored dialogs ----------
@@ -1521,30 +1521,30 @@ class MainActivity : Activity(), UiHook {
             setPadding(dp(20), dp(12), dp(20), dp(6))
         }
         box.addView(TextView(this).apply {
-            text = "Cara menghubungkan 2 HP (tanpa pair di pengaturan Bluetooth):\n" +
-                "1. Di HP A: tekan TUNJUKKAN KODE SAYA. Biarkan layar terbuka.\n" +
-                "2. Di HP B: tekan SCAN KODE TEMAN, arahkan ke HP A.\n" +
-                "Kedua HP harus dekat, Bluetooth menyala, dan MeshChat terbuka."
+            text = core.tr("Cara menghubungkan 2 HP (tanpa pair di pengaturan Bluetooth):\n", "How to connect 2 phones (no pairing in Bluetooth settings):\n") +
+                core.tr("1. Di HP A: tekan TUNJUKKAN KODE SAYA. Biarkan layar terbuka.\n", "1. On phone A: tap SHOW MY CODE. Keep the screen open.\n") +
+                core.tr("2. Di HP B: tekan SCAN KODE TEMAN, arahkan ke HP A.\n", "2. On phone B: tap SCAN FRIEND'S CODE and point it at phone A.\n") +
+                core.tr("Kedua HP harus dekat, Bluetooth menyala, dan MeshChat terbuka.", "Both phones must be close, with Bluetooth on and MeshChat open.")
             textSize = 13f
             setTextColor(t.hdt)
             setPadding(0, 0, 0, dp(10))
         })
         box.addView(Button(this).apply {
-            text = "1. TUNJUKKAN KODE SAYA"
+            text = core.tr("1. TUNJUKKAN KODE SAYA", "1. SHOW MY CODE")
             setOnClickListener {
                 dismissDialog()
                 myCodeDialog()
             }
         })
         box.addView(Button(this).apply {
-            text = "2. SCAN KODE TEMAN"
+            text = core.tr("2. SCAN KODE TEMAN", "2. SCAN FRIEND'S CODE")
             setOnClickListener {
                 dismissDialog()
                 startScan()
             }
         })
         box.addView(TextView(this).apply {
-            text = "Atau ketik PIN teman:"
+            text = core.tr("Atau ketik PIN teman:", "Or type your friend's PIN:")
             textSize = 12f
             setTextColor(t.sub)
             setPadding(0, dp(12), 0, 0)
@@ -1558,18 +1558,18 @@ class MainActivity : Activity(), UiHook {
 
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setCustomTitle(dialogTitle("Hubungkan teman"))
+            .setCustomTitle(dialogTitle(core.tr("Hubungkan teman", "Connect a friend")))
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("TAMBAH") { _, _ ->
+            .setPositiveButton(core.tr("TAMBAH", "ADD")) { _, _ ->
                 val command = "/add ${friendInp.text}"
                 pinWatch = true
                 withPinPerms { core.send(command, null) {} }
             }
-            .setNeutralButton("SALIN PIN") { _, _ ->
+            .setNeutralButton(core.tr("SALIN PIN", "COPY PIN")) { _, _ ->
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("pin", pin))
             }
-            .setNegativeButton("TUTUP", null)
+            .setNegativeButton(core.tr("TUTUP", "CLOSE"), null)
             .show()
         styleListDialog(activeDialog)
     }
@@ -1586,7 +1586,7 @@ class MainActivity : Activity(), UiHook {
         }
         box.addView(ImageView(this).apply {
             setImageBitmap(qrBitmap(QrCode.build(pin, core.ident.pqPub), dp(220)))
-            contentDescription = "Kode QR PIN saya"
+            contentDescription = core.tr("Kode QR PIN saya", "My PIN QR code")
         })
         box.addView(TextView(this).apply {
             text = pin
@@ -1598,19 +1598,19 @@ class MainActivity : Activity(), UiHook {
             setPadding(0, dp(8), 0, dp(8))
         })
         box.addView(TextView(this).apply {
-            text = "HP ini dibuat terlihat selama 5 menit. Biarkan layar ini terbuka sampai teman selesai scan."
+            text = core.tr("HP ini dibuat terlihat selama 5 menit. Biarkan layar ini terbuka sampai teman selesai scan.", "This phone is visible for 5 minutes. Keep this screen open until your friend has scanned it.")
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(t.sub)
         })
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setCustomTitle(dialogTitle("Kode saya"))
+            .setCustomTitle(dialogTitle(core.tr("Kode saya", "My code")))
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("TERLIHAT LAGI") { _, _ ->
+            .setPositiveButton(core.tr("TERLIHAT LAGI", "VISIBLE AGAIN")) { _, _ ->
                 withPinPerms { requestVisible() }
             }
-            .setNegativeButton("TUTUP", null)
+            .setNegativeButton(core.tr("TUTUP", "CLOSE"), null)
             .show()
         styleListDialog(activeDialog)
         // Make this phone visible right away, so the friend does not have to wait.
@@ -1624,7 +1624,7 @@ class MainActivity : Activity(), UiHook {
                     .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
             )
         } catch (_: Exception) {
-            core.say("[!] HP tidak bisa dibuat terlihat. Buka pengaturan Bluetooth lalu jadikan terlihat", YEL)
+            core.say(core.tr("[!] HP tidak bisa dibuat terlihat. Buka pengaturan Bluetooth lalu jadikan terlihat", "[!] Could not make the phone visible. Open Bluetooth settings and make it visible"), YEL)
         }
     }
 
@@ -1641,7 +1641,7 @@ class MainActivity : Activity(), UiHook {
             .setAction("com.google.zxing.client.android.SCAN")
             .putExtra("SCAN_FORMATS", "QR_CODE")
             .putExtra("BEEP_ENABLED", false)
-            .putExtra("PROMPT_MESSAGE", "Arahkan ke kode QR teman")
+            .putExtra("PROMPT_MESSAGE", core.tr("Arahkan ke kode QR teman", "Point at your friend's QR code"))
         @Suppress("DEPRECATION")
         startActivityForResult(i, REQ_SCAN)
     }
@@ -1649,7 +1649,7 @@ class MainActivity : Activity(), UiHook {
     private fun addByQr(code: String) {
         val parsed = QrCode.parse(code)
         if (parsed == null) {
-            core.say("[!] Itu bukan kode MeshChat", YEL)
+            core.say(core.tr("[!] Itu bukan kode MeshChat", "[!] That is not a MeshChat code"), YEL)
             return
         }
         val (pin, pqHash) = parsed
@@ -1706,7 +1706,7 @@ class MainActivity : Activity(), UiHook {
         }
         box.addView(row)
         box.addView(Button(this).apply {
-            text = "UBAH USERNAME"
+            text = core.tr("UBAH USERNAME", "CHANGE USERNAME")
             setOnClickListener { usernameDialog() }
         })
 
@@ -1735,11 +1735,11 @@ class MainActivity : Activity(), UiHook {
         activeDialog = AlertDialog.Builder(this)
             .setTitle("Username")
             .setView(input)
-            .setPositiveButton("SIMPAN") { _, _ ->
+            .setPositiveButton(core.tr("SIMPAN", "SAVE")) { _, _ ->
                 core.updateUsername(input.text.toString())
                 titleTv.text = core.username
             }
-            .setNegativeButton("BATAL", null)
+            .setNegativeButton(core.tr("BATAL", "CANCEL"), null)
             .show()
     }
 
@@ -1938,12 +1938,12 @@ class MainActivity : Activity(), UiHook {
 
     private fun passwordUnlockDialog(note: String = "") {
         dismissDialog()
-        val input = passwordField("Kata sandi")
+        val input = passwordField(core.tr("Kata sandi", "Password"))
         val d = AlertDialog.Builder(this)
-            .setTitle("MeshChat terkunci")
+            .setTitle(core.tr("MeshChat terkunci", "MeshChat is locked"))
             .setView(input)
             .setCancelable(false)
-            .setPositiveButton("BUKA") { _, _ ->
+            .setPositiveButton(core.tr("BUKA", "OPEN")) { _, _ ->
                 val password = input.text.toString()
                 input.text.clear()
                 val wait = core.passwordWaitMs()
@@ -1952,11 +1952,11 @@ class MainActivity : Activity(), UiHook {
                 } else {
                     inBackground({ core.checkAppPassword(password) }) { ok ->
                         if (!locked) return@inBackground
-                        if (ok) unlockNow() else passwordUnlockDialog("Kata sandi salah")
+                        if (ok) unlockNow() else passwordUnlockDialog(core.tr("Kata sandi salah", "Wrong password"))
                     }
                 }
             }
-            .setNegativeButton("KELUAR") { _, _ -> finish() }
+            .setNegativeButton(core.tr("KELUAR", "EXIT")) { _, _ -> finish() }
             .create()
         if (note.isNotEmpty()) d.setMessage(note)
         activeDialog = d
@@ -1966,9 +1966,9 @@ class MainActivity : Activity(), UiHook {
     private fun passwordSettingsDialog() {
         dismissDialog()
         val enabled = core.hasAppPassword()
-        val old = passwordField("Kata sandi sekarang")
-        val first = passwordField("Kata sandi baru (min ${AppPassword.MIN_LENGTH})")
-        val again = passwordField("Ulangi kata sandi baru")
+        val old = passwordField(core.tr("Kata sandi sekarang", "Current password"))
+        val first = passwordField(core.tr("Kata sandi baru (min ${AppPassword.MIN_LENGTH})", "New password (min ${AppPassword.MIN_LENGTH})"))
+        val again = passwordField(core.tr("Ulangi kata sandi baru", "Repeat new password"))
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             if (enabled) addView(old)
@@ -1976,20 +1976,20 @@ class MainActivity : Activity(), UiHook {
             addView(again)
         }
         val builder = AlertDialog.Builder(this)
-            .setTitle("Kata sandi aplikasi")
-            .setMessage("Jika lupa, tidak bisa dipulihkan. Hapus data aplikasi berarti identitas dan kontak hilang.")
+            .setTitle(core.tr("Kata sandi aplikasi", "App password"))
+            .setMessage(core.tr("Jika lupa, tidak bisa dipulihkan. Hapus data aplikasi berarti identitas dan kontak hilang.", "A forgotten password cannot be recovered. Clearing app data deletes your identity and contacts."))
             .setView(box)
-            .setPositiveButton("SIMPAN") { _, _ ->
+            .setPositiveButton(core.tr("SIMPAN", "SAVE")) { _, _ ->
                 val password = first.text.toString()
                 if (password.length < AppPassword.MIN_LENGTH || password != again.text.toString()) {
-                    core.say("[!] Kata sandi terlalu pendek atau tidak sama", YEL)
+                    core.say(core.tr("[!] Kata sandi terlalu pendek atau tidak sama", "[!] Password too short or does not match"), YEL)
                 } else {
                     changePassword(enabled, old.text.toString(), password)
                 }
             }
             .setNegativeButton(core.tr("BATAL", "CANCEL"), null)
         if (enabled) {
-            builder.setNeutralButton("MATIKAN") { _, _ -> changePassword(true, old.text.toString(), null) }
+            builder.setNeutralButton(core.tr("MATIKAN", "TURN OFF")) { _, _ -> changePassword(true, old.text.toString(), null) }
         }
         val d = builder.create()
         d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -2004,9 +2004,9 @@ class MainActivity : Activity(), UiHook {
             allowed
         }) { ok ->
             val text = when {
-                !ok -> "[!] Kata sandi sekarang salah, atau harus menunggu"
-                new == null -> "[ok] Kata sandi aplikasi dimatikan"
-                else -> "[ok] Kata sandi aplikasi aktif"
+                !ok -> core.tr("[!] Kata sandi sekarang salah, atau harus menunggu", "[!] Current password is wrong, or you have to wait")
+                new == null -> core.tr("[ok] Kata sandi aplikasi dimatikan", "[ok] App password turned off")
+                else -> core.tr("[ok] Kata sandi aplikasi aktif", "[ok] App password enabled")
             }
             core.say(text, if (ok) GREEN else YEL)
         }
@@ -2017,13 +2017,13 @@ class MainActivity : Activity(), UiHook {
     private fun phraseDialog() {
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle("Frasa pemulihan (BIP-39)")
+            .setTitle(core.tr("Frasa pemulihan (BIP-39)", "Recovery phrase (BIP-39)"))
             .setMessage(
-                "Mengganti identitas: kontak harus menambahkan dan memverifikasi kamu lagi. " +
-                    "Identitas lama tidak bisa dikembalikan."
+                core.tr("Mengganti identitas: kontak harus menambahkan dan memverifikasi kamu lagi. ", "Replacing your identity: contacts must add and verify you again. ") +
+                    core.tr("Identitas lama tidak bisa dikembalikan.", "The old identity cannot be restored.")
             )
-            .setPositiveButton("BUAT BARU") { _, _ -> showPhraseDialog(Bip39.generate()) }
-            .setNeutralButton("PULIHKAN") { _, _ -> enterPhraseDialog(null) }
+            .setPositiveButton(core.tr("BUAT BARU", "CREATE NEW")) { _, _ -> showPhraseDialog(Bip39.generate()) }
+            .setNeutralButton(core.tr("PULIHKAN", "RESTORE")) { _, _ -> enterPhraseDialog(null) }
             .setNegativeButton(core.tr("BATAL", "CANCEL"), null)
             .show()
     }
@@ -2031,12 +2031,12 @@ class MainActivity : Activity(), UiHook {
     private fun showPhraseDialog(words: List<String>) {
         dismissDialog()
         val d = AlertDialog.Builder(this)
-            .setTitle("Catat 12 kata ini di kertas")
+            .setTitle(core.tr("Catat 12 kata ini di kertas", "Write these 12 words on paper"))
             .setMessage(
                 words.mapIndexed { i, w -> "${i + 1}. $w" }.joinToString("\n") +
-                    "\n\nSiapa pun yang tahu kata ini bisa menyamar sebagai kamu."
+                    core.tr("\n\nSiapa pun yang tahu kata ini bisa menyamar sebagai kamu.", "\n\nAnyone who knows these words can impersonate you.")
             )
-            .setPositiveButton("SUDAH DICATAT") { _, _ -> enterPhraseDialog(words) }
+            .setPositiveButton(core.tr("SUDAH DICATAT", "WRITTEN DOWN")) { _, _ -> enterPhraseDialog(words) }
             .setNegativeButton(core.tr("BATAL", "CANCEL"), null)
             .create()
         d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -2048,20 +2048,20 @@ class MainActivity : Activity(), UiHook {
     private fun enterPhraseDialog(expected: List<String>?) {
         dismissDialog()
         val input = EditText(this).apply {
-            hint = "12 kata, dipisah spasi"
+            hint = core.tr("12 kata, dipisah spasi", "12 words, separated by spaces")
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         val d = AlertDialog.Builder(this)
-            .setTitle(if (expected == null) "Pulihkan identitas" else "Ketik ulang 12 kata")
+            .setTitle(if (expected == null) core.tr("Pulihkan identitas", "Restore identity") else core.tr("Ketik ulang 12 kata", "Retype the 12 words"))
             .setView(input)
             .setPositiveButton("OK") { _, _ ->
                 val words = Bip39.parse(input.text.toString())
                 input.text.clear()
                 if (!Bip39.isValid(words) || (expected != null && words != expected)) {
-                    core.say("[!] Frasa salah, identitas tidak diubah", YEL)
+                    core.say(core.tr("[!] Frasa salah, identitas tidak diubah", "[!] Wrong phrase, identity not changed"), YEL)
                 } else if (!core.useRecoveryPhrase(words)) {
-                    core.say("[!] Identitas gagal disimpan", YEL)
+                    core.say(core.tr("[!] Identitas gagal disimpan", "[!] Could not save the identity"), YEL)
                 } else {
                     restartForNewIdentity()
                 }
@@ -2077,10 +2077,10 @@ class MainActivity : Activity(), UiHook {
     private fun restartForNewIdentity() {
         dismissDialog()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle("Identitas diganti")
-            .setMessage("Aplikasi akan ditutup. Buka lagi.")
+            .setTitle(core.tr("Identitas diganti", "Identity replaced"))
+            .setMessage(core.tr("Aplikasi akan ditutup. Buka lagi.", "The app will close. Open it again."))
             .setCancelable(false)
-            .setPositiveButton("TUTUP") { _, _ ->
+            .setPositiveButton(core.tr("TUTUP", "CLOSE")) { _, _ ->
                 stopService(Intent(this, MeshService::class.java))
                 finishAffinity()
                 android.os.Process.killProcess(android.os.Process.myPid())
