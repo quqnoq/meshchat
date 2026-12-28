@@ -238,8 +238,8 @@ class MainActivity : Activity(), UiHook {
         activeDialog = AlertDialog.Builder(this)
             .setTitle("MeshChat")
             .setMessage(I18n.permNeeded(core.lang))
-            .setPositiveButton("SETTINGS") { _, _ -> openAppSettings() }
-            .setNegativeButton("CLOSE", null)
+            .setPositiveButton(core.tr("PENGATURAN", "SETTINGS")) { _, _ -> openAppSettings() }
+            .setNegativeButton(core.tr("TUTUP", "CLOSE"), null)
             .show()
     }
 
@@ -450,7 +450,7 @@ class MainActivity : Activity(), UiHook {
             }
             serviceStarted = true
         } catch (_: Exception) {
-            core.say("[!] Background service could not start", YEL)
+            core.say(core.tr("[!] Layanan latar belakang gagal dijalankan", "[!] Background service could not start"), YEL)
             try {
                 core.startMesh()
                 serviceStarted = true
@@ -688,7 +688,7 @@ class MainActivity : Activity(), UiHook {
             avatarBmp = out
             applyAvatar()
         } catch (_: Exception) {
-            core.say("[!] Photo could not be loaded", YEL)
+            core.say(core.tr("[!] Foto tidak bisa dimuat", "[!] Photo could not be loaded"), YEL)
         }
     }
 
@@ -1220,19 +1220,19 @@ class MainActivity : Activity(), UiHook {
         menuItems.add(if (kemEnabled) "ML-KEM-1024: ON" else "ML-KEM-1024: OFF")
         val doubleEnabled = key != null && core.usesChaChaForContact(key)
         menuItems.add(
-            if (doubleEnabled) "ChaCha20-Poly1305 layer: ON" else "ChaCha20-Poly1305 layer: OFF"
+            if (doubleEnabled) core.tr("Lapisan ChaCha20-Poly1305: ON", "ChaCha20-Poly1305 layer: ON") else core.tr("Lapisan ChaCha20-Poly1305: OFF", "ChaCha20-Poly1305 layer: OFF")
         )
         val contactShareIndex = menuItems.size
         menuItems.add(
-            if (core.shareContactDirectory) "Share contact directory: ON"
-            else "Share contact directory: OFF"
+            if (core.shareContactDirectory) core.tr("Bagikan daftar kontak: ON", "Share contact directory: ON")
+            else core.tr("Bagikan daftar kontak: OFF", "Share contact directory: OFF")
         )
 
         val jitterIndex = menuItems.size
         menuItems.add("${I18n.menuJitter(l)}: ${jitterName(core.jitterLevel)}")
 
         val gostIndex = menuItems.size
-        menuItems.add("Kuznyechik (GOST) layer: ${if (core.gostLayer) "ON" else "OFF"}")
+        menuItems.add(core.tr("Lapisan Kuznyechik (GOST): ${if (core.gostLayer) "ON" else "OFF"}", "Kuznyechik (GOST) layer: ${if (core.gostLayer) "ON" else "OFF"}"))
 
         val soundIndex = menuItems.size
         menuItems.add("Nada dering: ${if (core.soundOn) "ON" else "OFF"}")
@@ -1308,21 +1308,21 @@ class MainActivity : Activity(), UiHook {
                 } else if (which == sealIndex) {
                     core.updateSealMode(!core.sealMode)
                     core.say(
-                        if (core.sealMode) "[ok] Sealed messages enabled"
-                        else "[ok] Sealed messages disabled",
+                        if (core.sealMode) core.tr("[ok] Pesan terkunci aktif", "[ok] Sealed messages enabled")
+                        else core.tr("[ok] Pesan terkunci nonaktif", "[ok] Sealed messages disabled"),
                         GREEN
                     )
                 } else if (which == fsIndex) {
                     core.updateFs(!core.fsOn)
                     core.say(
-                        if (core.fsOn) "[ok] Forward secrecy on (needs the latest version on both phones)"
-                        else "[ok] Forward secrecy off",
+                        if (core.fsOn) core.tr("[ok] Forward secrecy aktif (kedua HP harus memakai versi terbaru)", "[ok] Forward secrecy on (needs the latest version on both phones)")
+                        else core.tr("[ok] Forward secrecy nonaktif", "[ok] Forward secrecy off"),
                         GREEN
                     )
                 } else if (which == ackIndex) {
                     core.updateAck(!core.ackOn)
                     core.say(
-                        if (core.ackOn) "[ok] Delivery confirmation on" else "[ok] Delivery confirmation off",
+                        if (core.ackOn) core.tr("[ok] Tanda diterima aktif", "[ok] Delivery confirmation on") else core.tr("[ok] Tanda diterima nonaktif", "[ok] Delivery confirmation off"),
                         GREEN
                     )
                 } else if (which == soundIndex) {
@@ -1334,8 +1334,8 @@ class MainActivity : Activity(), UiHook {
                 } else if (which == gostIndex) {
                     core.updateGostLayer(!core.gostLayer)
                     core.say(
-                        if (core.gostLayer) "[ok] Kuznyechik layer enabled"
-                        else "[ok] Kuznyechik layer disabled",
+                        if (core.gostLayer) core.tr("[ok] Lapisan Kuznyechik aktif", "[ok] Kuznyechik layer enabled")
+                        else core.tr("[ok] Lapisan Kuznyechik nonaktif", "[ok] Kuznyechik layer disabled"),
                         GREEN
                     )
                 } else if (which == jitterIndex) {
@@ -1343,8 +1343,8 @@ class MainActivity : Activity(), UiHook {
                 } else if (which == contactShareIndex) {
                     core.updateContactSharing(!core.shareContactDirectory)
                     core.say(
-                        if (core.shareContactDirectory) "[ok] Contact directory sharing enabled"
-                        else "[ok] Contact directory sharing disabled",
+                        if (core.shareContactDirectory) core.tr("[ok] Berbagi daftar kontak aktif", "[ok] Contact directory sharing enabled")
+                        else core.tr("[ok] Berbagi daftar kontak nonaktif", "[ok] Contact directory sharing disabled"),
                         GREEN
                     )
                 } else when (which) {
@@ -1361,11 +1361,11 @@ class MainActivity : Activity(), UiHook {
                         } else {
                             val enabled = !core.usesKem1024(key)
                             if (!core.setKem1024ForContact(key, enabled)) {
-                                core.say("[!] This contact has not announced ML-KEM-1024 support", YEL)
+                                core.say(core.tr("[!] Kontak ini belum menyatakan mendukung ML-KEM-1024", "[!] This contact has not announced ML-KEM-1024 support"), YEL)
                             } else {
                                 core.say(
-                                    if (enabled) "[ok] ML-KEM-1024 selected"
-                                    else "[ok] ML-KEM-768 selected",
+                                    if (enabled) core.tr("[ok] ML-KEM-1024 dipilih", "[ok] ML-KEM-1024 selected")
+                                    else core.tr("[ok] ML-KEM-768 dipilih", "[ok] ML-KEM-768 selected"),
                                     GREEN
                                 )
                             }
@@ -1378,11 +1378,11 @@ class MainActivity : Activity(), UiHook {
                         } else {
                             val enabled = !core.usesChaChaForContact(key)
                             if (!core.setChaChaForContact(key, enabled)) {
-                                core.say("[!] Double encryption requires this contact to support protocol v2", YEL)
+                                core.say(core.tr("[!] Enkripsi ganda memerlukan kontak yang mendukung protokol v2", "[!] Double encryption requires this contact to support protocol v2"), YEL)
                             } else {
                                 core.say(
-                                    if (enabled) "[ok] ChaCha20-Poly1305 layer enabled"
-                                    else "[ok] ChaCha20-Poly1305 layer disabled",
+                                    if (enabled) core.tr("[ok] Lapisan ChaCha20-Poly1305 aktif", "[ok] ChaCha20-Poly1305 layer enabled")
+                                    else core.tr("[ok] Lapisan ChaCha20-Poly1305 nonaktif", "[ok] ChaCha20-Poly1305 layer disabled"),
                                     GREEN
                                 )
                             }
@@ -1714,9 +1714,9 @@ class MainActivity : Activity(), UiHook {
         activeDialog = AlertDialog.Builder(this)
             .setTitle(I18n.menuProfile(core.lang))
             .setView(box)
-            .setPositiveButton("CHANGE PHOTO") { _, _ -> pickPhoto() }
-            .setNegativeButton("REMOVE PHOTO") { _, _ -> removeAvatar() }
-            .setNeutralButton("DEFAULT COLOR") { _, _ ->
+            .setPositiveButton(core.tr("GANTI FOTO", "CHANGE PHOTO")) { _, _ -> pickPhoto() }
+            .setNegativeButton(core.tr("HAPUS FOTO", "REMOVE PHOTO")) { _, _ -> removeAvatar() }
+            .setNeutralButton(core.tr("WARNA BAWAAN", "DEFAULT COLOR")) { _, _ ->
                 core.setAccent(-1)
                 applyTheme()
             }
@@ -1898,7 +1898,7 @@ class MainActivity : Activity(), UiHook {
         // too. "-" means it has not been received yet (or the contact's app is older).
         val pqPeer = fpPq(core.contactPqKey(k))
         val pqNote = if (pqPeer == "-") {
-            "\n(Post-quantum key not received yet: this check does not cover it. Verify again later.)"
+            core.tr("\n(Kunci pasca-kuantum belum diterima, jadi belum ikut diperiksa. Verifikasi lagi nanti.)", "\n(Post-quantum key not received yet: this check does not cover it. Verify again later.)")
         } else {
             ""
         }
@@ -1907,17 +1907,17 @@ class MainActivity : Activity(), UiHook {
         activeDialog = AlertDialog.Builder(this)
             .setTitle(nm)
             .setMessage(
-                "Fingerprint:\n${fpEc(ub(k))}\n\nSelf:\n${fpFull(core.ident.bundle)}\n\n" +
-                    "Post-quantum key (ML-DSA, SHA-256):\n$pqPeer\n\n" +
-                    "Self:\n${fpPq(core.ident.pqPub)}$pqNote\n\n" +
-                    "Compare both values with what your contact's phone shows under \"Self\".\n\n" +
+                core.tr("Sidik jari:\n${fpEc(ub(k))}\n\nSaya:\n${fpFull(core.ident.bundle)}\n\n", "Fingerprint:\n${fpEc(ub(k))}\n\nSelf:\n${fpFull(core.ident.bundle)}\n\n") +
+                    core.tr("Kunci pasca-kuantum (ML-DSA, SHA-256):\n$pqPeer\n\n", "Post-quantum key (ML-DSA, SHA-256):\n$pqPeer\n\n") +
+                    core.tr("Saya:\n${fpPq(core.ident.pqPub)}$pqNote\n\n", "Self:\n${fpPq(core.ident.pqPub)}$pqNote\n\n") +
+                    core.tr("Cocokkan kedua nilai dengan yang tampil di bagian \"Saya\" pada HP kontak.\n\n", "Compare both values with what your contact's phone shows under \"Self\".\n\n") +
                     "ID: ${fpShort(k)} (${I18n.verifiedTag(core.lang, ok)})"
             )
-            .setPositiveButton(if (ok) "UNVERIFY" else "VERIFY ✓") { _, _ ->
+            .setPositiveButton(if (ok) core.tr("BATALKAN VERIFIKASI", "UNVERIFY") else core.tr("VERIFIKASI ✓", "VERIFY ✓")) { _, _ ->
                 core.setVerified(k, !ok)
                 refreshContacts()
             }
-            .setNegativeButton("CLOSE", null)
+            .setNegativeButton(core.tr("TUTUP", "CLOSE"), null)
             .show()
     }
 
@@ -1987,7 +1987,7 @@ class MainActivity : Activity(), UiHook {
                     changePassword(enabled, old.text.toString(), password)
                 }
             }
-            .setNegativeButton("CANCEL", null)
+            .setNegativeButton(core.tr("BATAL", "CANCEL"), null)
         if (enabled) {
             builder.setNeutralButton("MATIKAN") { _, _ -> changePassword(true, old.text.toString(), null) }
         }
@@ -2024,7 +2024,7 @@ class MainActivity : Activity(), UiHook {
             )
             .setPositiveButton("BUAT BARU") { _, _ -> showPhraseDialog(Bip39.generate()) }
             .setNeutralButton("PULIHKAN") { _, _ -> enterPhraseDialog(null) }
-            .setNegativeButton("CANCEL", null)
+            .setNegativeButton(core.tr("BATAL", "CANCEL"), null)
             .show()
     }
 
@@ -2037,7 +2037,7 @@ class MainActivity : Activity(), UiHook {
                     "\n\nSiapa pun yang tahu kata ini bisa menyamar sebagai kamu."
             )
             .setPositiveButton("SUDAH DICATAT") { _, _ -> enterPhraseDialog(words) }
-            .setNegativeButton("CANCEL", null)
+            .setNegativeButton(core.tr("BATAL", "CANCEL"), null)
             .create()
         d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         activeDialog = d
@@ -2066,7 +2066,7 @@ class MainActivity : Activity(), UiHook {
                     restartForNewIdentity()
                 }
             }
-            .setNegativeButton("CANCEL", null)
+            .setNegativeButton(core.tr("BATAL", "CANCEL"), null)
             .create()
         d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         activeDialog = d

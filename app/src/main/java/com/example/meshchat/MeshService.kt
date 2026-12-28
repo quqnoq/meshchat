@@ -51,10 +51,10 @@ class MeshService : Service() {
         if (existing != null) return
         val ch = NotificationChannel(
             CHANNEL_ID,
-            "MeshChat Service",
+            Core.get(applicationContext).tr("Layanan MeshChat", "MeshChat Service"),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Offline Bluetooth mesh background service"
+            description = Core.get(applicationContext).tr("Layanan mesh Bluetooth offline di latar belakang", "Offline Bluetooth mesh background service")
             setShowBadge(false)
         }
         nm.createNotificationChannel(ch)
@@ -80,7 +80,7 @@ class MeshService : Service() {
 
         return builder
             .setContentTitle("MeshChat")
-            .setContentText("Bluetooth mesh active")
+            .setContentText(Core.get(applicationContext).tr("Mesh Bluetooth aktif", "Bluetooth mesh active"))
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentIntent(pi)
             .setOngoing(true)

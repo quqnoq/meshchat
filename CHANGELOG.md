@@ -10,6 +10,11 @@ the notable changes between builds.
 
 - Version in `app/build.gradle.kts` (`versionName 1.6`, `versionCode 4`).
 
+### Fixed
+
+- Menus, dialogs and notices that stayed in English now follow the Indonesian
+  language setting.
+
 ### Added
 
 - Daily forward secrecy: epoch keys (EC P-256, ML-KEM-768 and ML-KEM-1024) are

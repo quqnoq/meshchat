@@ -1348,6 +1348,9 @@ class Core private constructor(private val appCtx: Context) {
         )
     }
 
+    // Indonesian text when the app language is ID, English otherwise.
+    fun tr(id: String, en: String): String = if (lang == Lang.ID) id else en
+
     fun say(text: String, tag: Int = GREEN) {
         val item = ChatItem(kind = 0, who = "", text = text, tag = tag)
         pushItem(item)
@@ -1559,7 +1562,7 @@ class Core private constructor(private val appCtx: Context) {
         }
         if (changed) {
             ui?.onContacts()
-            say("[+] Contact: $name", GREEN)
+            say(tr("[+] Kontak: $name", "[+] Contact: $name"), GREEN)
         }
     }
 
@@ -1605,7 +1608,7 @@ class Core private constructor(private val appCtx: Context) {
         }
         if (changed) {
             ui?.onContacts()
-            say("[+] Contact supports protocol v2: $rawName", GREEN)
+            say(tr("[+] Kontak mendukung protokol v2: $rawName", "[+] Contact supports protocol v2: $rawName"), GREEN)
         }
     }
 
@@ -1664,7 +1667,7 @@ class Core private constructor(private val appCtx: Context) {
             pqFrames[key] = line
             prefs.edit().putStringSet("saved_pq", HashSet(pqFrames.values)).apply()
         }
-        say("[+] Post-quantum signatures: $name", GREEN)
+        say(tr("[+] Tanda tangan pasca-kuantum: $name", "[+] Post-quantum signatures: $name"), GREEN)
     }
 
     private fun pqKeyOf(key: String): ByteArray? =
@@ -1914,7 +1917,7 @@ class Core private constructor(private val appCtx: Context) {
     private fun connectByPin(want: String) {
         val adapter = bt ?: return
         if (!adapter.isEnabled) {
-            say("[!] Bluetooth is off", YEL)
+            say(tr("[!] Bluetooth mati", "[!] Bluetooth is off"), YEL)
             return
         }
         if (Build.VERSION.SDK_INT in 23..30) {
@@ -2030,7 +2033,7 @@ class Core private constructor(private val appCtx: Context) {
 
                 val payload = text.toByteArray(Charsets.UTF_8)
                 if (payload.size > MAX_BYTES) {
-                    say("[!] Message exceeds the $MAX_BYTES byte limit", YEL)
+                    say(tr("[!] Pesan melebihi batas $MAX_BYTES byte", "[!] Message exceeds the $MAX_BYTES byte limit"), YEL)
                     return@Thread
                 }
 
@@ -2064,7 +2067,7 @@ class Core private constructor(private val appCtx: Context) {
                 }
             } catch (_: Exception) {
                 pendingItem?.let { settlePending(it, false) }
-                say("[!] Send failed", YEL)
+                say(tr("[!] Gagal mengirim", "[!] Send failed"), YEL)
             } finally {
                 finish()
             }
@@ -2125,7 +2128,7 @@ class Core private constructor(private val appCtx: Context) {
     private fun wrapDirect(recip: String, body: String, carried: Boolean = false): String? {
         val recipDer = ub(recip)
         if (recipDer.isEmpty()) {
-            say("[!] Invalid recipient key", YEL)
+            say(tr("[!] Kunci penerima tidak valid", "[!] Invalid recipient key"), YEL)
             return null
         }
         val recipientKeys = synchronized(contacts) {
@@ -2144,7 +2147,7 @@ class Core private constructor(private val appCtx: Context) {
             MeshCrypto.KEM_PUB_LEN
         }
         if (recipKem == null || recipKem.size != expectedLen) {
-            say("[!] Contact has not sent an ML-KEM key yet (both phones must run the latest version)", YEL)
+            say(tr("[!] Kontak belum mengirim kunci ML-KEM (kedua HP harus memakai versi terbaru)", "[!] Contact has not sent an ML-KEM key yet (both phones must run the latest version)"), YEL)
             return null
         }
         // Forward secrecy: use the contact's current epoch keys when they are known and fresh.
@@ -2166,7 +2169,7 @@ class Core private constructor(private val appCtx: Context) {
             )
         } else {
             if (kemVersion == 1024) {
-                say("[!] ML-KEM-1024 requires the contact to support protocol v2", YEL)
+                say(tr("[!] ML-KEM-1024 memerlukan kontak yang mendukung protokol v2", "[!] ML-KEM-1024 requires the contact to support protocol v2"), YEL)
                 return null
             }
             MeshCrypto.wrap(body, recipDer, recipKem, ident.priv, ident.pubDer, ttl = 6)
@@ -2198,16 +2201,16 @@ class Core private constructor(private val appCtx: Context) {
         Thread {
             try {
                 val sent = synchronized(sentSeals) { sentSeals[sealId] } ?: run {
-                    say("[!] Unlock code is no longer available (the app was restarted)", YEL)
+                    say(tr("[!] Kode buka sudah tidak tersedia (aplikasi sempat dimulai ulang)", "[!] Unlock code is no longer available (the app was restarted)"), YEL)
                     return@Thread
                 }
                 val openBody = MeshCrypto.openBody(ub(sealId), sent.key)
                 val wrapped = wrapDirect(sent.recip, openBody) ?: return@Thread
                 putRelay(wrapped, relayKey(wrapped))
                 replaceSealItem(sealId, 2) { it.copy(sealState = 2) }
-                say("[ok] Unlock code sent to ${label(sent.recip)}", GREEN)
+                say(tr("[ok] Kode buka dikirim ke ${label(sent.recip)}", "[ok] Unlock code sent to ${label(sent.recip)}"), GREEN)
             } catch (_: Exception) {
-                say("[!] Send failed", YEL)
+                say(tr("[!] Gagal mengirim", "[!] Send failed"), YEL)
             }
         }.start()
     }
@@ -2463,9 +2466,9 @@ class Core private constructor(private val appCtx: Context) {
             return
         }
         if (!adapter.isEnabled) {
-            say("[!] Bluetooth is off. Will connect once it is on", YEL)
+            say(tr("[!] Bluetooth mati. Tersambung setelah dinyalakan", "[!] Bluetooth is off. Will connect once it is on"), YEL)
         } else {
-            say("[..] Mesh RFCOMM active", DIM)
+            say(tr("[..] Mesh RFCOMM aktif", "[..] Mesh RFCOMM active"), DIM)
         }
 
         // Server: waits for incoming connections. It listens again after any failure
@@ -2508,7 +2511,7 @@ class Core private constructor(private val appCtx: Context) {
                     if (!meshActive(gen)) break
                     if (!warned) {
                         warned = true
-                        say("[!] Bluetooth server socket failed, retrying", YEL)
+                        say(tr("[!] Server Bluetooth gagal, mencoba lagi", "[!] Bluetooth server socket failed, retrying"), YEL)
                     }
                 } finally {
                     try { server?.close() } catch (_: Exception) {}
