@@ -6,6 +6,10 @@ the notable changes between builds.
 
 ## Unreleased
 
+## 1.6
+
+- Version in `app/build.gradle.kts` (`versionName 1.6`, `versionCode 4`).
+
 ### Added
 
 - Daily forward secrecy: epoch keys (EC P-256, ML-KEM-768 and ML-KEM-1024) are

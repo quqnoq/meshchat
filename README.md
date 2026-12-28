@@ -1,7 +1,7 @@
 # MeshChat
 
 [![Build MeshChat](https://github.com/quqnoq/meshchat/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/quqnoq/meshchat/actions/workflows/build.yml)
-[![Release v1.5](https://img.shields.io/badge/release-v1.5-orange)](https://github.com/quqnoq/meshchat/releases/latest)
+[![Release v1.6](https://img.shields.io/badge/release-v1.6-orange)](https://github.com/quqnoq/meshchat/releases/latest)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue)](LICENSE)
 ![Android 6.0+](https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white)
 
